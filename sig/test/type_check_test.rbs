@@ -116,6 +116,8 @@ class TypeCheckTest < Minitest::Test
 
   def test_narrow_tuple_union__module_and_interface_members_kept: () -> untyped
 
+  def test_intersection__methods_of_all_members: () -> untyped
+
   def test_narrow_record_union__non_literal_key_member_kept: () -> untyped
 
   def test_narrow_record_union__keeps_previously_refined_pure_calls: () -> untyped
