@@ -87,6 +87,52 @@ steep $@
     end
   end
 
+  def test_check_exits_when_worker_exits_unexpectedly
+    in_tmpdir do
+      (current_dir + "Steepfile").write(<<-EOF)
+target :app do
+  check "foo.rb"
+end
+      EOF
+
+      (current_dir + "foo.rb").write(<<-EOF)
+1 + 2
+      EOF
+
+      if Gem.win_platform?
+        (current_dir + "dead-worker.bat").write(<<-EOF)
+@echo off
+exit /b 1
+        EOF
+        steep_command = "./dead-worker.bat"
+      else
+        (current_dir + "dead-worker.sh").write(<<-EOF)
+#!/bin/sh
+exit 1
+        EOF
+        FileUtils.chmod("u+x", current_dir + "dead-worker.sh")
+        steep_command = "./dead-worker.sh"
+      end
+
+      log = current_dir + "output.log"
+      pid = Bundler.with_unbundled_env do
+        spawn(env_vars, *steep, "check", "--steep-command=#{steep_command}", chdir: current_dir.to_s, out: log.to_s, err: log.to_s)
+      end
+
+      # `steep check` used to wait forever for the response to `shutdown` from the master that stopped on the exit of the worker
+      begin
+        _, status = Timeout.timeout(60) { Process.wait2(pid) }
+      rescue Timeout::Error
+        Process.kill(:KILL, pid)
+        Process.wait(pid)
+        flunk "steep check didn't exit: #{log.read}"
+      end
+
+      refute_predicate status, :success?, log.read
+      assert_match(/Unexpected worker process exit/, log.read)
+    end
+  end
+
   def test_check_success
     in_tmpdir do
       (current_dir + "Steepfile").write(<<-EOF)
