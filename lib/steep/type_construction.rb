@@ -668,14 +668,23 @@ module Steep
           TypeInference::TypeEnvBuilder::Command::ImportInstanceVariableDefinition.new(instance_definition, checker.factory)
         ).build(TypeInference::TypeEnv.new(context.type_env.constant_env))
 
+      # `instance` and `class` types are of the class that the singleton class is of, not of the singleton class
+      body_instance_type, body_class_type =
+        case instance_type
+        when AST::Types::Name::Singleton
+          [checker.factory.instance_type(instance_type.name), instance_type]
+        else
+          [module_context.instance_type, module_context.module_type]
+        end
+
       body_context = TypeInference::Context.new(
         method_context: nil,
         block_context: nil,
         module_context: module_context,
         break_context: nil,
         self_type: meta_type(annots.self_type || type) || AST::Builtin::Class.module_type,
-        instance_type: module_context.instance_type,
-        class_type: module_context.module_type,
+        instance_type: body_instance_type,
+        class_type: body_class_type,
         type_env: type_env,
         call_context: TypeInference::MethodCall::ModuleContext.new(type_name: module_context.class_name),
         variable_context: TypeInference::Context::TypeVariableContext.empty  # Assuming `::Class` and `::Module` don't have type params

@@ -95,8 +95,15 @@ module Steep
 
       # Information about the module which the body is being type checked
       #
+      # It is of the module that a `class`, `module`, or `class <<` syntax opens: current module is the singleton class of `Foo` in `class << self` in `Foo`.
+      # The types that `instance` and `class` types are resolved to are not of current module, but `Context#instance_type` and `Context#class_type`.
+      #
       class ModuleContext
         # The type of an instance of current module
+        #
+        # It is the type of `self` in a method defined by `def` syntax in the module, and not the type that `instance` type is resolved to.
+        # They are different in `class << self` in `Foo`: this is `singleton(::Foo)`, and `Context#instance_type` is `::Foo`.
+        #
         attr_reader instance_type: AST::Types::t
 
         # The type of singleton of current module
@@ -205,6 +212,7 @@ module Steep
       # The type that `instance` type is resolved to
       #
       # It is the instance type of the class that a `class` or `module` syntax opens.
+      # `class << self` in `Foo` has the instance type of `Foo`, while its current module is the singleton class of `Foo`.
       #
       attr_reader instance_type: AST::Types::t
 
