@@ -432,6 +432,8 @@ module Steep
           method_context: nil,
           break_context: nil,
           self_type: instance_type,
+          instance_type: instance_type,
+          class_type: module_type,
           type_env: type_env,
           call_context: TypeInference::MethodCall::TopLevelContext.new,
           variable_context: TypeInference::Context::TypeVariableContext.empty

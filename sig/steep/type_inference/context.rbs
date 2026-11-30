@@ -95,8 +95,15 @@ module Steep
 
       # Information about the module which the body is being type checked
       #
+      # It is of the module that a `class`, `module`, or `class <<` syntax opens: current module is the singleton class of `Foo` in `class << self` in `Foo`.
+      # The types that `instance` and `class` types are resolved to are not of current module, but `Context#instance_type` and `Context#class_type`.
+      #
       class ModuleContext
         # The type of an instance of current module
+        #
+        # It is the type of `self` in a method defined by `def` syntax in the module, and not the type that `instance` type is resolved to.
+        # They are different in `class << self` in `Foo`: this is `singleton(::Foo)`, and `Context#instance_type` is `::Foo`.
+        #
         attr_reader instance_type: AST::Types::t
 
         # The type of singleton of current module
@@ -202,6 +209,20 @@ module Steep
       #
       attr_reader self_type: AST::Types::t
 
+      # The type that `instance` type is resolved to
+      #
+      # It is the instance type of the class that a `class` or `module` syntax opens.
+      # `class << self` in `Foo` has the instance type of `Foo`, while its current module is the singleton class of `Foo`.
+      # A method defined on an object of another class by `def obj.foo` syntax has the instance type of the class of the object.
+      #
+      attr_reader instance_type: AST::Types::t
+
+      # The type that `class` type is resolved to
+      #
+      # It is the singleton type of the class that `instance_type` is the instance type of.
+      #
+      attr_reader class_type: AST::Types::t
+
       attr_reader type_env: TypeEnv
 
       attr_reader variable_context: TypeVariableContext
@@ -212,6 +233,8 @@ module Steep
         break_context: BreakContext?,
         module_context: ModuleContext,
         self_type: AST::Types::t,
+        instance_type: AST::Types::t,
+        class_type: AST::Types::t,
         type_env: TypeEnv,
         call_context: MethodCall::context,
         variable_context: TypeVariableContext
@@ -223,6 +246,8 @@ module Steep
         ?break_context: BreakContext?,
         ?module_context: ModuleContext,
         ?self_type: AST::Types::t?,
+        ?instance_type: AST::Types::t,
+        ?class_type: AST::Types::t,
         ?type_env: TypeEnv,
         ?call_context: MethodCall::context,
         ?variable_context: TypeVariableContext

@@ -385,4 +385,20 @@ class TypeCheckTest < Minitest::Test
   def test_array_literal_with_pair_interface_hint_mismatch: () -> untyped
 
   def test_defs_on_untyped_receiver: () -> untyped
+
+  def test_sclass_method_instance_and_class_types: () -> untyped
+
+  def test_sclass_method_annotations: () -> untyped
+
+  def test_sclass_method_nested_def: () -> untyped
+
+  def test_sclass_method_block: () -> untyped
+
+  def test_sclass_body_instance_and_class_types: () -> untyped
+
+  def test_sclass_method_instance_type_on_const: () -> untyped
+
+  def test_defs_on_const_instance_type: () -> untyped
+
+  def test_defs_on_instance_instance_type: () -> untyped
 end

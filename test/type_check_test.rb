@@ -6370,4 +6370,364 @@ class TypeCheckTest < Minitest::Test
       YAML
     )
   end
+
+  def test_sclass_method_instance_and_class_types
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class SclassMethod
+            def self.build: () -> instance
+
+            def self.klass: () -> class
+
+            def self.name_of: (instance) -> String
+
+            def self.each_instance: () { (instance) -> void } -> void
+
+            def self.not_instance: () -> instance
+
+            def self.not_class: () -> class
+
+            def name: () -> String
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class SclassMethod
+            class << self
+              def build
+                new
+              end
+
+              def klass
+                SclassMethod
+              end
+
+              def name_of(object)
+                object.name
+              end
+
+              def each_instance
+                yield new
+              end
+
+              def not_instance
+                SclassMethod
+              end
+
+              def not_class
+                Class.new
+              end
+            end
+
+            def name
+              "name"
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 19
+                character: 8
+              end:
+                line: 19
+                character: 20
+            severity: ERROR
+            message: |-
+              Cannot allow method body have type `singleton(::SclassMethod)` because declared as type `instance`
+                singleton(::SclassMethod) <: instance
+                  singleton(::SclassMethod) <: ::SclassMethod
+                    singleton(::Object) <: ::SclassMethod
+                      singleton(::BasicObject) <: ::SclassMethod
+                        ::Class <: ::SclassMethod
+                          ::Module <: ::SclassMethod
+                            ::Object <: ::SclassMethod
+                              ::BasicObject <: ::SclassMethod
+            code: Ruby::MethodBodyTypeMismatch
+          - range:
+              start:
+                line: 23
+                character: 8
+              end:
+                line: 23
+                character: 17
+            severity: ERROR
+            message: |-
+              Cannot allow method body have type `::Class` because declared as type `class`
+                ::Class <: class
+                  ::Class <: singleton(::SclassMethod)
+                    ::Module <: singleton(::SclassMethod)
+                      ::Object <: singleton(::SclassMethod)
+                        ::BasicObject <: singleton(::SclassMethod)
+            code: Ruby::MethodBodyTypeMismatch
+      YAML
+    )
+  end
+
+  def test_sclass_method_annotations
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class SclassMethodAnnotation
+            def self.build: () -> instance
+
+            def self.itself: (instance) -> instance
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class SclassMethodAnnotation
+            class << self
+              def build
+                # @type return: SclassMethodAnnotation
+                new
+              end
+
+              def itself(object)
+                # @type var object: SclassMethodAnnotation
+                object
+              end
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
+
+  def test_sclass_method_nested_def
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class SclassMethodNestedDef
+            def self.define: () -> void
+
+            def self.build: () -> instance
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class SclassMethodNestedDef
+            class << self
+              def define
+                def build
+                  new
+                end
+              end
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
+
+  def test_sclass_method_block
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class SclassMethodBlock
+            def self.build: () -> instance
+
+            def self.build_all: () -> Array[instance]
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class SclassMethodBlock
+            class << self
+              def build
+                [1].each do
+                  return new
+                end
+
+                new
+              end
+
+              def build_all
+                [1].map { new }
+              end
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
+
+  def test_sclass_body_instance_and_class_types
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class SclassBody
+            def self.build: () -> instance
+
+            def name: () -> String
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class SclassBody
+            class << self
+              object = (_ = nil) #: instance
+              object.name
+
+              klass = (_ = nil) #: class
+              klass.build
+
+              def build
+                new
+              end
+            end
+
+            def name
+              "name"
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
+
+  def test_sclass_method_instance_type_on_const
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class SclassOnConst
+            def self.build: () -> instance
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class << SclassOnConst
+            def build
+              new
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
+
+  def test_defs_on_const_instance_type
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class DefsOnConst
+            def self.build: () -> instance
+
+            def self.not_instance: () -> instance
+          end
+
+          class DefsOnConstOther
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          def DefsOnConst.build
+            # @type return: DefsOnConst
+            new
+          end
+
+          class DefsOnConstOther
+            def DefsOnConst.not_instance
+              DefsOnConstOther.new
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 7
+                character: 18
+              end:
+                line: 7
+                character: 30
+            severity: ERROR
+            message: |-
+              Cannot allow method body have type `::DefsOnConstOther` because declared as type `instance`
+                ::DefsOnConstOther <: instance
+                  ::DefsOnConstOther <: ::DefsOnConst
+                    ::Object <: ::DefsOnConst
+                      ::BasicObject <: ::DefsOnConst
+            code: Ruby::MethodBodyTypeMismatch
+      YAML
+    )
+  end
+
+  def test_defs_on_instance_instance_type
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class DefsOnInstance
+            def name: () -> String
+
+            def same_name?: (instance) -> bool
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class DefsOnInstance
+            def name
+              "name"
+            end
+
+            def same_name?(other)
+              true
+            end
+          end
+
+          object = DefsOnInstance.new
+
+          def object.same_name?(other)
+            other.name == name
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
 end

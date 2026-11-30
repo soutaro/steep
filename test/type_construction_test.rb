@@ -1079,6 +1079,8 @@ end
         module_context: module_context,
         break_context: nil,
         self_type: parse_type("::Steep"),
+        instance_type: module_context.instance_type,
+        class_type: module_context.module_type,
         type_env: type_env,
         call_context: MethodCall::TopLevelContext.new,
         variable_context: Context::TypeVariableContext.empty
@@ -1170,6 +1172,8 @@ class Steep end
         module_context: module_context,
         break_context: nil,
         self_type: parse_type("::Steep"),
+        instance_type: module_context.instance_type,
+        class_type: module_context.module_type,
         type_env: type_env,
         call_context: MethodCall::ModuleContext.new(type_name: RBS::TypeName.parse("::Steep")),
         variable_context: Context::TypeVariableContext.empty
