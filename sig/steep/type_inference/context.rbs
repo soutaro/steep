@@ -202,6 +202,18 @@ module Steep
       #
       attr_reader self_type: AST::Types::t
 
+      # The type that `instance` type is resolved to
+      #
+      # It is the instance type of the class that a `class` or `module` syntax opens.
+      #
+      attr_reader instance_type: AST::Types::t
+
+      # The type that `class` type is resolved to
+      #
+      # It is the singleton type of the class that `instance_type` is the instance type of.
+      #
+      attr_reader class_type: AST::Types::t
+
       attr_reader type_env: TypeEnv
 
       attr_reader variable_context: TypeVariableContext
@@ -212,6 +224,8 @@ module Steep
         break_context: BreakContext?,
         module_context: ModuleContext,
         self_type: AST::Types::t,
+        instance_type: AST::Types::t,
+        class_type: AST::Types::t,
         type_env: TypeEnv,
         call_context: MethodCall::context,
         variable_context: TypeVariableContext
@@ -223,6 +237,8 @@ module Steep
         ?break_context: BreakContext?,
         ?module_context: ModuleContext,
         ?self_type: AST::Types::t?,
+        ?instance_type: AST::Types::t,
+        ?class_type: AST::Types::t,
         ?type_env: TypeEnv,
         ?call_context: MethodCall::context,
         ?variable_context: TypeVariableContext

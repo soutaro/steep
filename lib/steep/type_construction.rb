@@ -133,14 +133,14 @@ module Steep
     end
 
     def check_relation(sub_type:, super_type:, constraints: Subtyping::Constraints.empty)
-      Steep.logger.debug { "check_relation: self:#{self_type}, instance:#{module_context.instance_type}, class:#{module_context.module_type} |- #{sub_type} <: #{super_type}" }
+      Steep.logger.debug { "check_relation: self:#{self_type}, instance:#{context.instance_type}, class:#{context.class_type} |- #{sub_type} <: #{super_type}" }
       relation = Subtyping::Relation.new(sub_type: sub_type, super_type: super_type)
       checker.push_variable_bounds(variable_context.upper_bounds) do
         checker.check(
           relation,
           self_type: self_type,
-          instance_type: module_context.instance_type,
-          class_type: module_context.module_type,
+          instance_type: context.instance_type,
+          class_type: context.class_type,
           constraints: constraints
         )
       end
@@ -292,6 +292,8 @@ module Steep
           block_context: nil,
           break_context: nil,
           self_type: annots.self_type || self_type,
+          instance_type: context.instance_type,
+          class_type: context.class_type,
           type_env: type_env,
           call_context: call_context,
           variable_context: variable_context
@@ -472,6 +474,8 @@ module Steep
           break_context: nil,
           module_context: module_context,
           self_type: module_context.module_type,
+          instance_type: module_context.instance_type,
+          class_type: module_context.module_type,
           type_env: module_type_env,
           call_context: TypeInference::MethodCall::ModuleContext.new(type_name: module_context.class_name),
           variable_context: variable_context
@@ -556,6 +560,8 @@ module Steep
         module_context: module_context,
         break_context: nil,
         self_type: module_context.module_type,
+        instance_type: module_context.instance_type,
+        class_type: module_context.module_type,
         type_env: class_type_env,
         call_context: TypeInference::MethodCall::ModuleContext.new(type_name: module_context.class_name),
         variable_context: variable_context
@@ -668,6 +674,8 @@ module Steep
         module_context: module_context,
         break_context: nil,
         self_type: meta_type(annots.self_type || type) || AST::Builtin::Class.module_type,
+        instance_type: module_context.instance_type,
+        class_type: module_context.module_type,
         type_env: type_env,
         call_context: TypeInference::MethodCall::ModuleContext.new(type_name: module_context.class_name),
         variable_context: TypeInference::Context::TypeVariableContext.empty  # Assuming `::Class` and `::Module` don't have type params
@@ -3580,8 +3588,8 @@ module Steep
     def builder_config
       Interface::Builder::Config.new(
         self_type: self_type,
-        class_type: module_context.module_type,
-        instance_type: module_context.instance_type,
+        class_type: context.class_type,
+        instance_type: context.instance_type,
         variable_bounds: context.variable_context.upper_bounds
       )
     end
@@ -3976,7 +3984,7 @@ module Steep
         else
           params, _block = forward_arg_type
 
-          checker.with_context(self_type: self_type, instance_type: context.module_context.instance_type, class_type: context.module_context.module_type, constraints: constraints) do
+          checker.with_context(self_type: self_type, instance_type: context.instance_type, class_type: context.class_type, constraints: constraints) do
             result = checker.check_method_params(
               :"... (argument forwarding)",
               Subtyping::Relation.new(
@@ -4093,8 +4101,8 @@ module Steep
       constraints = Subtyping::Constraints.new(unknowns: type_params.map(&:name))
       ccontext = Subtyping::Constraints::Context.new(
         self_type: self_type,
-        instance_type: module_context.instance_type,
-        class_type: module_context.module_type,
+        instance_type: context.instance_type,
+        class_type: context.class_type,
         variance: variance
       )
 
@@ -4736,10 +4744,14 @@ module Steep
 
       self_type = block_self_hint || self.self_type
       module_context = self.module_context
+      instance_type = context.instance_type
+      class_type = context.class_type
 
       if implements = block_annotations.implement_module_annotation
         module_context = default_module_context(implements.name, nesting: nesting)
         self_type = module_context.module_type
+        instance_type = module_context.instance_type
+        class_type = module_context.module_type
       end
 
       if annotation_self_type = block_annotations.self_type
@@ -4762,6 +4774,8 @@ module Steep
           module_context: module_context,
           break_context: break_context,
           self_type: self_type,
+          instance_type: instance_type,
+          class_type: class_type,
           type_env: type_env,
           call_context: self.context.call_context,
           variable_context: variable_context
@@ -5198,8 +5212,8 @@ module Steep
         context = Subtyping::Constraints::Context.new(
           variance: Subtyping::VariableVariance.from_type(union_type(type, var)),
           self_type: self_type,
-          instance_type: module_context.instance_type,
-          class_type: module_context.module_type
+          instance_type: self.context.instance_type,
+          class_type: self.context.class_type
         )
 
         variables = (type.free_variables + [var.name]).filter_map do |name|

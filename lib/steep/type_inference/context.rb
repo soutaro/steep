@@ -151,15 +151,19 @@ module Steep
       attr_reader :break_context
       attr_reader :module_context
       attr_reader :self_type
+      attr_reader :instance_type
+      attr_reader :class_type
       attr_reader :type_env
       attr_reader :variable_context
 
-      def initialize(method_context:, block_context:, break_context:, module_context:, self_type:, type_env:, call_context:, variable_context:)
+      def initialize(method_context:, block_context:, break_context:, module_context:, self_type:, instance_type:, class_type:, type_env:, call_context:, variable_context:)
         @method_context = method_context
         @block_context = block_context
         @break_context = break_context
         @module_context = module_context
         @self_type = self_type
+        @instance_type = instance_type
+        @class_type = class_type
         @type_env = type_env
         @call_context = call_context
         @variable_context = variable_context
@@ -174,6 +178,8 @@ module Steep
                break_context: self.break_context,
                module_context: self.module_context,
                self_type: self.self_type,
+               instance_type: self.instance_type,
+               class_type: self.class_type,
                type_env: self.type_env,
                call_context: self.call_context,
                variable_context: self.variable_context)
@@ -183,6 +189,8 @@ module Steep
           break_context: break_context,
           module_context: module_context,
           self_type: self_type, # steep:ignore ArgumentTypeMismatch
+          instance_type: instance_type,
+          class_type: class_type,
           type_env: type_env,
           call_context: call_context,
           variable_context: variable_context
