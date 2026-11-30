@@ -213,6 +213,7 @@ module Steep
       #
       # It is the instance type of the class that a `class` or `module` syntax opens.
       # `class << self` in `Foo` has the instance type of `Foo`, while its current module is the singleton class of `Foo`.
+      # A method defined on an object of another class by `def obj.foo` syntax has the instance type of the class of the object.
       #
       attr_reader instance_type: AST::Types::t
 

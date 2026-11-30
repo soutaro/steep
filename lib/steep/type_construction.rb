@@ -155,6 +155,10 @@ module Steep
 
     def for_new_method(method_name, node, args:, self_type:, definition:)
       annots = source.annotations(block: node, factory: checker.factory, context: nesting)
+      instance_type, class_type = method_instance_and_class_types(self_type)
+      # The types of the method are tested with `instance` and `class` of the class the method is defined on
+      method_constr = update_context {|context| context.with(instance_type: instance_type, class_type: class_type) }
+
       definition_method_type = if definition
                                  definition.methods[method_name]&.yield_self do |method|
                                    method.method_types
@@ -179,7 +183,7 @@ module Steep
       end
 
       if (annotation_return_type = annots&.return_type) && (method_type_return_type = method_type&.type&.return_type)
-        check_relation(sub_type: annotation_return_type, super_type: method_type_return_type).else do |result|
+        method_constr.check_relation(sub_type: annotation_return_type, super_type: method_type_return_type).else do |result|
           typing.add_error(
             Diagnostic::Ruby::MethodReturnTypeAnnotationMismatch.new(
               node: node,
@@ -248,7 +252,7 @@ module Steep
         TypeInference::TypeEnvBuilder::Command::ImportLocalVariableAnnotations.new(annots).merge!.on_duplicate! do |name, original, annotated|
           if method_params.param?(name)
             param = method_params[name]
-            if result = no_subtyping?(sub_type: original, super_type: annotated)
+            if result = method_constr.no_subtyping?(sub_type: original, super_type: annotated)
               typing.add_error Diagnostic::Ruby::IncompatibleAnnotation.new(
                 node: param.node,
                 var_name: name,
@@ -292,14 +296,28 @@ module Steep
           block_context: nil,
           break_context: nil,
           self_type: annots.self_type || self_type,
-          instance_type: context.instance_type,
-          class_type: context.class_type,
+          instance_type: instance_type,
+          class_type: class_type,
           type_env: type_env,
           call_context: call_context,
           variable_context: variable_context
         ),
         typing: typing,
       )
+    end
+
+    # Returns the types that `instance` and `class` types are resolved to in a method whose `self` is `self_type`
+    #
+    # They are the types of the context, unless the method is defined on an object of another class by `def obj.foo` syntax.
+    #
+    def method_instance_and_class_types(self_type)
+      if self_type && self_type != context.instance_type && self_type != context.class_type
+        if (instance = instance_type(self_type)) && (singleton = singleton_type(self_type))
+          return [instance, singleton]
+        end
+      end
+
+      [context.instance_type, context.class_type]
     end
 
     def with_method_constr(method_name, node, args:, self_type:, definition:)

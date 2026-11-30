@@ -86,6 +86,12 @@ module Steep
 
     def for_new_method: (Symbol method_name, Parser::AST::Node node, args: Array[Parser::AST::Node], self_type: untyped, definition: RBS::Definition?) -> TypeConstruction
 
+    # Returns the types that `instance` and `class` types are resolved to in a method whose `self` is `self_type`
+    #
+    # They are the types of the context, unless the method is defined on an object of another class by `def obj.foo` syntax.
+    #
+    def method_instance_and_class_types: (AST::Types::t? self_type) -> [AST::Types::t, AST::Types::t]
+
     def with_method_constr: (untyped method_name, untyped node, args: untyped, self_type: untyped, definition: untyped) { (untyped) -> untyped } -> untyped
 
     def implement_module: (module_name: RBS::TypeName, annotations: AST::Annotation::Collection, ?super_name: RBS::TypeName?) -> AST::Annotation::Implements::Module?

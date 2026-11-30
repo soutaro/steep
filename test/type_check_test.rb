@@ -6641,4 +6641,93 @@ class TypeCheckTest < Minitest::Test
       YAML
     )
   end
+
+  def test_defs_on_const_instance_type
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class DefsOnConst
+            def self.build: () -> instance
+
+            def self.not_instance: () -> instance
+          end
+
+          class DefsOnConstOther
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          def DefsOnConst.build
+            # @type return: DefsOnConst
+            new
+          end
+
+          class DefsOnConstOther
+            def DefsOnConst.not_instance
+              DefsOnConstOther.new
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 7
+                character: 18
+              end:
+                line: 7
+                character: 30
+            severity: ERROR
+            message: |-
+              Cannot allow method body have type `::DefsOnConstOther` because declared as type `instance`
+                ::DefsOnConstOther <: instance
+                  ::DefsOnConstOther <: ::DefsOnConst
+                    ::Object <: ::DefsOnConst
+                      ::BasicObject <: ::DefsOnConst
+            code: Ruby::MethodBodyTypeMismatch
+      YAML
+    )
+  end
+
+  def test_defs_on_instance_instance_type
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class DefsOnInstance
+            def name: () -> String
+
+            def same_name?: (instance) -> bool
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class DefsOnInstance
+            def name
+              "name"
+            end
+
+            def same_name?(other)
+              true
+            end
+          end
+
+          object = DefsOnInstance.new
+
+          def object.same_name?(other)
+            other.name == name
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
 end
