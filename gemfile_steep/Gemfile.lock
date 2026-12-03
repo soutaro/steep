@@ -1,6 +1,6 @@
 GIT
   remote: https://github.com/ruby/rbs.git
-  revision: 367c84952ea29f0045ff76ee24c50e463f45d47d
+  revision: 6d43ffbe2d5326fb692638c0cd640e5488c22c1c
   branch: master
   specs:
     rbs (4.3.0.dev)
