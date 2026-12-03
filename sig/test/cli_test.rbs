@@ -17,6 +17,8 @@ class CLITest < Minitest::Test
 
   def test_steep_command_option: () -> untyped
 
+  def test_check_exits_when_worker_exits_unexpectedly: () -> untyped
+
   def test_check_success: () -> untyped
 
   def test_check_failure: () -> untyped
