@@ -496,6 +496,24 @@ RBS
     end
   end
 
+  def test_rbs_hover_module__self_types
+    with_factory({ "foo.rbs" => <<~RBS }) do
+        class Model
+        end
+
+        module ClassMethods : singleton(Model), _Each[Integer]
+        end
+      RBS
+
+      comment = format_hover({ kind: "type_name", name: "::ClassMethods" })
+      assert_equal <<~MD, comment
+        ```rbs
+        module ClassMethods : singleton(::Model), ::_Each[::Integer]
+        ```
+      MD
+    end
+  end
+
   def test_ruby_hover_constant_const
     with_factory({ "foo.rbs" => <<~RBS }) do
         # The version of ClassHover

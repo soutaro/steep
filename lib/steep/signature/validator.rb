@@ -268,6 +268,8 @@ module Steep
           else
             raise "#{ancestor.name}"
           end
+        when RBS::Definition::Ancestor::Singleton
+          AST::Types::Name::Singleton.new(name: ancestor.name)
         else
           raise "Unexpected ancestor: #{ancestor.inspect}"
         end
@@ -444,7 +446,15 @@ module Steep
             when Declarations::Module, RubyDeclarations::ModuleDecl
               decl.self_types.each do |self_type|
                 rescue_validation_errors(name) do
-                  validate_ancestor(self_type.name, self_type.args, self_type.location)
+                  case self_type
+                  when RBS::AST::Declarations::Module::Self
+                    validate_ancestor(self_type.name, self_type.args, self_type.location)
+                  when RBS::AST::Declarations::Module::SingletonSelf
+                    # The definition reports the unknown class, and the self type has no type arguments
+                    if location = self_type.location
+                      validate_type_name_deprecation(self_type.name, location)
+                    end
+                  end
                 end
               end
             end

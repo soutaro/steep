@@ -709,7 +709,15 @@ module Steep
           "class #{name_and_params(decl.name.relative!, decl.type_params)}#{super_class}"
         when RBS::AST::Declarations::Module
           self_type = unless decl.self_types.empty?
-                        " : #{decl.self_types.map {|s| name_and_args(s.name, s.args) }.join(", ")}"
+                        self_types = decl.self_types.map do |s|
+                          case s
+                          when RBS::AST::Declarations::Module::SingletonSelf
+                            "singleton(#{s.name})"
+                          when RBS::AST::Declarations::Module::Self
+                            name_and_args(s.name, s.args)
+                          end
+                        end
+                        " : #{self_types.join(", ")}"
                       end
           "module #{name_and_params(decl.name.relative!, decl.type_params)}#{self_type}"
         when RBS::AST::Declarations::TypeAlias

@@ -1,0 +1,7 @@
+class Other
+  include ClassMethods
+end
+
+class NotModel
+  extend ClassMethods
+end
