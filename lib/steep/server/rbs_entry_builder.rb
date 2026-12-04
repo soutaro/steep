@@ -101,7 +101,9 @@ module Steep
           definition(name.to_s, :module, child_location(decl.location, :name))
           decl.self_types.each do |self_type|
             reference(self_type.name, child_location(self_type.location, :name))
-            self_type.args.each { |arg| type(arg) }
+            if self_type.is_a?(RBS::AST::Declarations::Module::Self)
+              self_type.args.each { |arg| type(arg) }
+            end
           end
           type_params(decl.type_params)
           members(name, decl.members)

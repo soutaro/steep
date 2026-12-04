@@ -1,0 +1,13 @@
+class Model
+  def self.find: (Integer) -> instance
+  def self.model_class: () -> class
+end
+
+module ClassMethods : singleton(Model)
+  def find_or_raise: (Integer) -> Model
+  def model_class2: () -> singleton(Model)
+end
+
+class User < Model
+  extend ClassMethods
+end

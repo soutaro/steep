@@ -410,23 +410,28 @@ module Steep
               types: [
                 AST::Builtin::Object.instance_type,
                 *module_entry.self_types.map {|module_self|
-                  type = case
-                        when module_self.name.interface?
-                          RBS::Types::Interface.new(
-                            name: module_self.name,
-                            args: module_self.args,
-                            location: module_self.location
-                          )
-                        when module_self.name.class?
-                          RBS::Types::ClassInstance.new(
-                            name: module_self.name,
-                            args: module_self.args,
-                            location: module_self.location
-                          )
-                        else
-                          raise
-                        end
-                  checker.factory.type(type)
+                  case module_self
+                  when RBS::AST::Declarations::Module::SingletonSelf
+                    AST::Types::Name::Singleton.new(name: module_self.name)
+                  when RBS::AST::Declarations::Module::Self
+                    type = case
+                          when module_self.name.interface?
+                            RBS::Types::Interface.new(
+                              name: module_self.name,
+                              args: module_self.args,
+                              location: module_self.location
+                            )
+                          when module_self.name.class?
+                            RBS::Types::ClassInstance.new(
+                              name: module_self.name,
+                              args: module_self.args,
+                              location: module_self.location
+                            )
+                          else
+                            raise
+                          end
+                    checker.factory.type(type)
+                  end
                 },
                 module_context.instance_type
               ].compact
