@@ -1,5 +1,69 @@
 # CHANGELOG
 
+## 2.2.0.pre.1 (2026-12-08)
+
+### Type checker core
+
+* Support singleton self types of modules ([#2376](https://github.com/soutaro/steep/pull/2376))
+* Resolve `instance` and `class` with the class in `class << self` and `def obj.foo` ([#2374](https://github.com/soutaro/steep/pull/2374))
+* Build the entries of the methods of a definition on demand ([#2368](https://github.com/soutaro/steep/pull/2368))
+* Report the type names that cannot be resolved in the signatures ([#2366](https://github.com/soutaro/steep/pull/2366))
+* Derive the environments of the targets from the one of the first target ([#2358](https://github.com/soutaro/steep/pull/2358))
+* Resolve the type names of the other files again when type names change ([#2357](https://github.com/soutaro/steep/pull/2357))
+* Translate undefined type names to untyped ([#2362](https://github.com/soutaro/steep/pull/2362))
+* Give the values of break to the for loop ([#2361](https://github.com/soutaro/steep/pull/2361))
+* Give the values of break and next to the block call and the block ([#2360](https://github.com/soutaro/steep/pull/2360))
+* Solve the type variables of a block call after its block body ([#2355](https://github.com/soutaro/steep/pull/2355))
+* Validate signatures by walking their declarations ([#2347](https://github.com/soutaro/steep/pull/2347))
+* Narrow record-type unions on their literal discriminant key ([#2313](https://github.com/soutaro/steep/pull/2313))
+* Report duplicated method definitions at each definition ([#2325](https://github.com/soutaro/steep/pull/2325))
+* Handle a singleton method definition on an untyped receiver ([#2291](https://github.com/soutaro/steep/pull/2291))
+* Cache the shapes of closed types ([#2288](https://github.com/soutaro/steep/pull/2288))
+* Speed up subtyping checks of literal types ([#2282](https://github.com/soutaro/steep/pull/2282))
+* Cache ground subtype relations without the context ([#2284](https://github.com/soutaro/steep/pull/2284))
+* Share method overloads and entries between shapes ([#2286](https://github.com/soutaro/steep/pull/2286))
+
+### Commandline tool
+
+* Stop `steep check` from hanging when a worker exits unexpectedly ([#2373](https://github.com/soutaro/steep/pull/2373))
+* Sort the rows of `steep stats` by path ([#2302](https://github.com/soutaro/steep/pull/2302))
+* Add subtyping cache statistics to steep check ([#2283](https://github.com/soutaro/steep/pull/2283))
+
+### Language server
+
+* Let the workers validate the RBS contents sent with their jobs ([#2348](https://github.com/soutaro/steep/pull/2348))
+* Fork the typecheck workers again when the declarations change ([#2331](https://github.com/soutaro/steep/pull/2331))
+* Answer the interaction requests in the master ([#2332](https://github.com/soutaro/steep/pull/2332))
+* Fork the typecheck workers with the environments of the master ([#2324](https://github.com/soutaro/steep/pull/2324))
+* Index the attributes in inline RBS declarations ([#2323](https://github.com/soutaro/steep/pull/2323))
+* Answer workspace/symbol from TypeCheckDatabase ([#2322](https://github.com/soutaro/steep/pull/2322))
+* Index the RBS files in the typecheck workers ([#2320](https://github.com/soutaro/steep/pull/2320))
+* Answer workspace/symbol from the environments of the master ([#2319](https://github.com/soutaro/steep/pull/2319))
+* Start the workers of the master through a launcher ([#2317](https://github.com/soutaro/steep/pull/2317))
+* Give the interaction jobs the absolute path of the file ([#2316](https://github.com/soutaro/steep/pull/2316))
+* Let the typecheck workers answer the interaction requests ([#2315](https://github.com/soutaro/steep/pull/2315))
+* Render the hover, completion, and signature help in the master ([#2314](https://github.com/soutaro/steep/pull/2314))
+* Drop the LSP lifecycle from the worker protocol ([#2309](https://github.com/soutaro/steep/pull/2309))
+* Keep the latest contents of the project files in the master ([#2304](https://github.com/soutaro/steep/pull/2304))
+* Keep the RBS environments in the master and index the library RBS files ([#2303](https://github.com/soutaro/steep/pull/2303))
+* Keep only the content of type checked files in the workers ([#2301](https://github.com/soutaro/steep/pull/2301))
+* Build the RBS entries of the database from the environment ([#2300](https://github.com/soutaro/steep/pull/2300))
+* Remove refork ([#2297](https://github.com/soutaro/steep/pull/2297))
+* Answer goto and query definition from the master's database ([#2293](https://github.com/soutaro/steep/pull/2293))
+* Report definitions and references through typecheck progress ([#2292](https://github.com/soutaro/steep/pull/2292))
+* Store type check results in the master process ([#2290](https://github.com/soutaro/steep/pull/2290))
+* Fork reforked workers after the jobs queued in the primary ([#2295](https://github.com/soutaro/steep/pull/2295))
+
+### Miscellaneous
+
+* Update RBS to 4.3.0.pre.1 ([#2379](https://github.com/soutaro/steep/pull/2379))
+* Use the development version of RBS for type checking Steep ([#2367](https://github.com/soutaro/steep/pull/2367))
+* Fix the type errors that the master of Steep reports on Steep itself ([#2365](https://github.com/soutaro/steep/pull/2365))
+* Wait for the type check of the Ruby file in the goto test ([#2353](https://github.com/soutaro/steep/pull/2353))
+* Add an in-process benchmark for the subtyping cache ([#2285](https://github.com/soutaro/steep/pull/2285))
+* Time out the subprocesses of DaemonTest ([#2289](https://github.com/soutaro/steep/pull/2289))
+* Add shape warmup and type checking benchmarks ([#2287](https://github.com/soutaro/steep/pull/2287))
+
 ## 2.1.0 (2026-08-27)
 
 Steep 2.1 opens the running server to commands other than the editor's. `steep langserver` now binds
