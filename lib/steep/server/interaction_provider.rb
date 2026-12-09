@@ -248,10 +248,7 @@ module Steep
           if target = project.target_for_inline_source_path(relative_path) || project.target_for_source_path(relative_path)
             file = service.source_files[relative_path] or return
             subtyping = service.signature_services.fetch(target.name).current_subtyping or return
-            source =
-              Source.parse(file.content, path: file.path, factory: subtyping.factory)
-                .without_unrelated_defs(line: line, column: column)
-
+            source = Source.parse(file.content, path: file.path, factory: subtyping.factory)
             provider = Services::SignatureHelpProvider.new(source: source, subtyping: subtyping)
 
             if (items, index = provider.run(line: line, column: column))

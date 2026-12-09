@@ -110,6 +110,41 @@ RUBY
     end
   end
 
+  def test_variable_annotation_in_another_method
+    in_tmpdir do
+      service = typecheck_service()
+
+      service.update(
+        changes: {
+          Pathname("hello.rb") => [ContentChange.string(<<RUBY)]
+def foo
+  # @type var value: String?
+  value = nil
+end
+
+value = 123
+RUBY
+        }
+      ) {}
+
+      target = service.project.targets.find {|target| target.name == :lib }
+      hover = HoverProvider::Ruby.new(service: service)
+
+      # `@type var` annotation in `foo` is not applied to the variable outside of the method
+      hover.content_for(target: target, path: Pathname("hello.rb"), line: 6, column: 2).tap do |content|
+        assert_instance_of HoverProvider::VariableContent, content
+        assert_equal :value, content.name
+        assert_equal "::Integer", content.type.to_s
+      end
+
+      hover.content_for(target: target, path: Pathname("hello.rb"), line: 3, column: 4).tap do |content|
+        assert_instance_of HoverProvider::VariableContent, content
+        assert_equal :value, content.name
+        assert_equal "(::String | nil)", content.type.to_s
+      end
+    end
+  end
+
   def test_method_call
     in_tmpdir do
       service = typecheck_service()

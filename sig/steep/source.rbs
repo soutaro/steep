@@ -93,10 +93,6 @@ module Steep
     #
     def find_comment: (line: Integer, column: Integer) -> Parser::Source::Comment?
 
-    def self.delete_defs: (Parser::AST::Node node, Set[Parser::AST::Node] allow_list) -> Parser::AST::Node
-
-    def without_unrelated_defs: (line: Integer, column: Integer) -> Source
-
     type type_comment = AST::Node::TypeAssertion | AST::Node::TypeApplication
 
     def self.insert_type_node: (Parser::AST::Node node, Hash[Integer, type_comment]) -> Parser::AST::Node

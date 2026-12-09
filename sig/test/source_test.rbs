@@ -51,12 +51,6 @@ class SourceTest < Minitest::Test
 
   def test_find_node: () -> untyped
 
-  def test_delete_defs: () -> untyped
-
-  def test_delete_defs_annotation: () -> untyped
-
-  def test_delete_defs_toplevel: () -> untyped
-
   def test_assertion_class_module_names: () -> untyped
 
   def test_assertion_assignment: () -> untyped

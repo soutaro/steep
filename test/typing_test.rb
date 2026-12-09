@@ -133,4 +133,69 @@ class TypingTest < Minitest::Test
       child2.save!
     end
   end
+
+  def test_skip_def
+    source = parse_ruby(<<~RUBY)
+      class Foo
+        def foo
+          1
+        end
+
+        def self.bar
+          2
+        end
+      end
+    RUBY
+
+    foo = dig(source.node, 2, 0)
+    bar = dig(source.node, 2, 1)
+
+    # No method definition is skipped without a cursor
+    Steep::Typing.new(source: source, root_context: context, cursor: nil).tap do |typing|
+      refute typing.skip_def?(foo)
+      refute typing.skip_def?(bar)
+    end
+
+    # The cursor is in `foo`
+    Steep::Typing.new(source: source, root_context: context, cursor: source.buffer.loc_to_pos([3, 4])).tap do |typing|
+      refute typing.skip_def?(foo)
+      assert typing.skip_def?(bar)
+
+      typing.new_child do |child|
+        refute child.skip_def?(foo)
+        assert child.skip_def?(bar)
+      end
+    end
+
+    # The cursor is in `self.bar`
+    Steep::Typing.new(source: source, root_context: context, cursor: source.buffer.loc_to_pos([7, 4])).tap do |typing|
+      assert typing.skip_def?(foo)
+      refute typing.skip_def?(bar)
+    end
+
+    # The cursor is in the class body
+    Steep::Typing.new(source: source, root_context: context, cursor: source.buffer.loc_to_pos([5, 0])).tap do |typing|
+      assert typing.skip_def?(foo)
+      assert typing.skip_def?(bar)
+    end
+  end
+
+  def test_skip_def_heredoc
+    source = parse_ruby(<<~'RUBY')
+      def foo = <<~TEXT
+        #{bar}
+      TEXT
+
+      def bar = "bar"
+    RUBY
+
+    foo = dig(source.node, 0)
+    bar = dig(source.node, 1)
+
+    # The cursor is in the heredoc body, which is outside of the location of the `def` node
+    Steep::Typing.new(source: source, root_context: context, cursor: source.buffer.loc_to_pos([2, 5])).tap do |typing|
+      refute typing.skip_def?(foo)
+      assert typing.skip_def?(bar)
+    end
+  end
 end

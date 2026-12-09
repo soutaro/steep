@@ -164,6 +164,7 @@ module Steep
     attr_reader :method_calls
     attr_reader :source_index
     attr_reader :cursor_context
+    attr_reader :cursor_defs
 
     def initialize(source:, root_context:, parent: nil, parent_last_update: parent&.last_update, source_index: nil, cursor:)
       @source = source
@@ -182,6 +183,15 @@ module Steep
       if root_context
         cursor_context.set(0..source.buffer.content&.size || 0, root_context)
       end
+
+      @cursor_defs =
+        if parent
+          parent.cursor_defs
+        elsif cursor
+          line, column = source.buffer.pos_to_loc(cursor)
+          nodes = source.find_nodes(line: line, column: column) || []
+          Set[].compare_by_identity.merge(nodes.select { _1.type == :def || _1.type == :defs })
+        end
 
       @source_index = source_index || Index::SourceIndex.new(source: source)
     end
@@ -205,6 +215,14 @@ module Steep
 
     def has_type?(node)
       typing.key?(node)
+    end
+
+    def skip_def?(node)
+      if defs = cursor_defs
+        !defs.include?(node)
+      else
+        false
+      end
     end
 
     def type_of(node:)

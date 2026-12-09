@@ -57,6 +57,12 @@ module Steep
 
     attr_reader cursor_context: CursorContext
 
+    # Method definitions that have the cursor inside, or `nil` if the type checking is not for a cursor position
+    #
+    # The set compares the nodes by identity.
+    #
+    attr_reader cursor_defs: Set[Parser::AST::Node]?
+
     attr_reader root_context: Context
 
     attr_reader method_calls: Hash[Parser::AST::Node, MethodCall::t]
@@ -72,6 +78,12 @@ module Steep
     def add_call: (Parser::AST::Node node, MethodCall::t call) -> void
 
     def has_type?: (Parser::AST::Node node) -> bool
+
+    # Returns `true` if the method definition is skipped, without type checking its arguments and body
+    #
+    # Type checking for a cursor position needs only the method definitions that have the cursor inside.
+    #
+    def skip_def?: (Parser::AST::Node node) -> bool
 
     def type_of: (node: Parser::AST::Node) -> AST::Types::t
 

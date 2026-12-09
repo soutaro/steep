@@ -21,9 +21,7 @@ module Steep
           @modified_text = text
 
           Steep.measure "parsing" do
-            @source = Source
-                        .parse(text, path: path, factory: subtyping.factory)
-                        .without_unrelated_defs(line: line, column: column)
+            @source = Source.parse(text, path: path, factory: subtyping.factory)
           end
 
           Steep.measure "typechecking" do

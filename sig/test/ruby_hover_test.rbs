@@ -20,6 +20,8 @@ class RubyHoverTest < Minitest::Test
 
   def test_assignment: () -> untyped
 
+  def test_variable_annotation_in_another_method: () -> untyped
+
   def test_method_call: () -> untyped
 
   def test_method_call_csend: () -> untyped

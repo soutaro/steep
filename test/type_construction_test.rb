@@ -5316,6 +5316,103 @@ b = 123
     end
   end
 
+  def test_cursor_skip_unrelated_defs
+    with_checker <<~RBS do |checker|
+        class Hello
+          def foo: () -> Integer
+
+          def self.bar: () -> Integer
+
+          def baz: () -> Integer
+        end
+      RBS
+      source = parse_ruby(<<~RUBY)
+        class Hello
+          def foo
+            "foo"
+          end
+
+          def self.bar
+            "bar"
+          end
+
+          def baz
+            "baz"
+          end
+        end
+      RUBY
+
+      foo = dig(source.node, 2, 0)
+      bar = dig(source.node, 2, 1)
+      baz = dig(source.node, 2, 2)
+
+      with_standard_construction(checker, source) do |construction, typing|
+        construction.synthesize(source.node)
+
+        assert_typing_error(typing, size: 3) do |errors|
+          assert_all!(errors) { assert_instance_of Diagnostic::Ruby::MethodBodyTypeMismatch, _1 }
+        end
+
+        assert typing.has_type?(dig(foo, 2))
+        assert typing.has_type?(dig(bar, 3))
+        assert typing.has_type?(dig(baz, 2))
+      end
+
+      # The cursor is in `foo`
+      with_standard_construction(checker, source, cursor: [3, 4]) do |construction, typing|
+        construction.synthesize(source.node)
+
+        assert_typing_error(typing, size: 1) do |errors|
+          assert_any!(errors) do |error|
+            assert_instance_of Diagnostic::Ruby::MethodBodyTypeMismatch, error
+            assert_equal foo, error.node
+          end
+        end
+
+        assert_equal :foo, typing.cursor_context.context.method_context.name
+
+        assert typing.has_type?(dig(foo, 2))
+        refute typing.has_type?(dig(bar, 3))
+        refute typing.has_type?(dig(baz, 2))
+
+        assert_equal parse_type("::Symbol"), typing.type_of(node: foo)
+        assert_equal parse_type("::Symbol"), typing.type_of(node: bar)
+        assert_equal parse_type("::Symbol"), typing.type_of(node: baz)
+      end
+
+      # The cursor is in `self.bar`
+      with_standard_construction(checker, source, cursor: [7, 4]) do |construction, typing|
+        construction.synthesize(source.node)
+
+        assert_typing_error(typing, size: 1) do |errors|
+          assert_any!(errors) do |error|
+            assert_instance_of Diagnostic::Ruby::MethodBodyTypeMismatch, error
+            assert_equal bar, error.node
+          end
+        end
+
+        assert_equal :bar, typing.cursor_context.context.method_context.name
+
+        refute typing.has_type?(dig(foo, 2))
+        assert typing.has_type?(dig(bar, 3))
+        refute typing.has_type?(dig(baz, 2))
+      end
+
+      # The cursor is in the class body
+      with_standard_construction(checker, source, cursor: [5, 0]) do |construction, typing|
+        construction.synthesize(source.node)
+
+        assert_no_error typing
+
+        assert_nil typing.cursor_context.context.method_context
+
+        refute typing.has_type?(dig(foo, 2))
+        refute typing.has_type?(dig(bar, 3))
+        refute typing.has_type?(dig(baz, 2))
+      end
+    end
+  end
+
   def test_return_type
     with_checker do |checker|
       source = parse_ruby(<<-EOF)

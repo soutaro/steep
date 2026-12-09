@@ -24,4 +24,8 @@ class TypingTest < Minitest::Test
   def test_new_child_check: () -> untyped
 
   def test_new_child_check2: () -> untyped
+
+  def test_skip_def: () -> untyped
+
+  def test_skip_def_heredoc: () -> untyped
 end

@@ -485,6 +485,8 @@ class TypeConstructionTest < Minitest::Test
 
   def test_context_class: () -> untyped
 
+  def test_cursor_skip_unrelated_defs: () -> untyped
+
   def test_return_type: () -> untyped
 
   def test_begin_void: () -> untyped

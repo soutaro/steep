@@ -418,52 +418,6 @@ module Steep
       end
     end
 
-    def self.delete_defs(node, allow_list)
-      case node.type
-      when :def
-        if allow_list.include?(node)
-          node
-        else
-          node.updated(:nil, [])
-        end
-      when :defs
-        if allow_list.include?(node)
-          node
-        else
-          delete_defs(node.children[0], allow_list)
-        end
-      else
-        map_child_node(node) do |child|
-          delete_defs(child, allow_list)
-        end
-      end
-    end
-
-    def without_unrelated_defs(line:, column:)
-      if node
-        nodes = find_nodes(line: line, column: column) || []
-        defs = Set[].compare_by_identity.merge(nodes.select {|node| node.type == :def || node.type == :defs })
-
-        node_ = Source.delete_defs(node, defs)
-
-        # @type var mapping: Hash[Parser::AST::Node, Array[AST::Annotation::t]]
-        mapping = {}
-        mapping.compare_by_identity
-
-        annotations = self.mapping.values.flatten
-        Source.construct_mapping(node: node_, annotations: annotations, mapping: mapping)
-
-        annotations.each do |annot|
-          mapping[node_] ||= []
-          mapping.fetch(node_) << annot
-        end
-
-        Source.new(buffer: buffer, path: path, node: node_, mapping: mapping, comments: comments, ignores: ignores)
-      else
-        self
-      end
-    end
-
     def self.skip_arg_assertions(node)
       send_node, _ = deconstruct_sendish_and_block_nodes(node)
       return false unless send_node

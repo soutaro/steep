@@ -1014,6 +1014,11 @@ module Steep
 
             name, args_node, body_node = node.children
 
+            if typing.skip_def?(node)
+              module_context.defined_instance_methods << name if module_context
+              return add_typing(node, type: AST::Builtin::Symbol.instance_type)
+            end
+
             with_method_constr(
               name,
               node,
@@ -1115,6 +1120,11 @@ module Steep
           end
 
         when :defs
+          if typing.skip_def?(node)
+            module_context.defined_module_methods << node.children[1] if node.children[0].type == :self
+            return add_typing(node, type: AST::Builtin::Symbol.instance_type)
+          end
+
           synthesize(node.children[0]).type.tap do |self_type|
             self_type = expand_self(self_type)
             definition =
