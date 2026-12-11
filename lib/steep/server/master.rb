@@ -500,13 +500,15 @@ module Steep
           controller.load(command_line_args: commandline_args, progress: progress)
         end
 
+        # Records the mtimes before the environment thread starts indexing, which slows down reading the file system
+        # on the main thread
+        reset_project_file_mtimes()
+
         start_workers(progress)
 
         index_library_signatures()
 
         progress.end()
-
-        reset_project_file_mtimes()
 
         if file_system_watcher_supported?
           setup_file_system_watcher()
