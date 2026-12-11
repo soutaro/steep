@@ -1,6 +1,8 @@
 # CHANGELOG
 
-## 2.2.0.pre.1 (2026-12-08)
+## 2.2.0 (2026-12-11)
+
+Steep 2.2 keeps the type check results and the RBS environments in the master process of the language server, which answers the interaction requests and reports the progress of loading the type definitions. The type checker supports singleton self types of modules, and builds the method entries of definitions on demand with RBS 4.3, which saves memory and time with large signatures.
 
 ### Type checker core
 
@@ -31,6 +33,7 @@
 
 ### Language server
 
+* Report progress while loading the type definitions ([#2381](https://github.com/soutaro/steep/pull/2381))
 * Let the workers validate the RBS contents sent with their jobs ([#2348](https://github.com/soutaro/steep/pull/2348))
 * Fork the typecheck workers again when the declarations change ([#2331](https://github.com/soutaro/steep/pull/2331))
 * Answer the interaction requests in the master ([#2332](https://github.com/soutaro/steep/pull/2332))
@@ -56,7 +59,7 @@
 
 ### Miscellaneous
 
-* Update RBS to 4.3.0.pre.1 ([#2379](https://github.com/soutaro/steep/pull/2379))
+* Update RBS to 4.3.0 ([#2382](https://github.com/soutaro/steep/pull/2382))
 * Use the development version of RBS for type checking Steep ([#2367](https://github.com/soutaro/steep/pull/2367))
 * Fix the type errors that the master of Steep reports on Steep itself ([#2365](https://github.com/soutaro/steep/pull/2365))
 * Wait for the type check of the Ruby file in the goto test ([#2353](https://github.com/soutaro/steep/pull/2353))
