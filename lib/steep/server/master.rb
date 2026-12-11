@@ -239,6 +239,7 @@ module Steep
         @project_file_mtimes = nil
         @command_socket_requests = {}
         @command_socket_mutex = Mutex.new
+        @loading_project_on_initialized = false
 
         @controller = TypeCheckController.new(project: project)
         @result_controller = ResultController.new()
@@ -361,11 +362,12 @@ module Steep
         launcher.typecheck_workers
       end
 
-      def start_workers
+      def start_workers(progress = nil)
         service = controller.type_check_service or raise "The project is not loaded yet"
 
         case launcher
         when SpawnLauncher
+          progress&.report(nil, "Starting workers...")
           Steep.measure("Starting the workers...") do
             launcher.start(service)
           end
@@ -382,11 +384,14 @@ module Steep
           # The workers are forked from the environments with the files of the project. The main loop updates the
           # environments itself, because the environment thread has no job yet, and nothing can run without the workers.
           changes = controller.pop_file_changes
+          progress&.report(nil, "Updating type definitions with #{changes.size} files...")
           Steep.measure("Updating the environments with #{changes.size} files") do
             service.update(changes: changes)
           end
+          progress&.report(nil, "Building type definitions...")
           warm_definitions(service)
 
+          progress&.report(nil, "Starting workers...")
           Steep.measure("Forking the workers...") do
             launcher.start(service)
           end
@@ -486,6 +491,28 @@ module Steep
         initialize_params.dig(:capabilities, :textDocument, :publishDiagnostics, :relatedInformation) ? true : false
       end
 
+      # Loads the project, starts the workers, and reports the steps as a work done progress
+      def load_project
+        progress = work_done_progress(SecureRandom.uuid)
+        progress.begin("Loading project", "Loading library signatures...", request_id: fresh_request_id)
+
+        Steep.measure("Load files from disk...") do
+          controller.load(command_line_args: commandline_args, progress: progress)
+        end
+
+        start_workers(progress)
+
+        index_library_signatures()
+
+        progress.end()
+
+        reset_project_file_mtimes()
+
+        if file_system_watcher_supported?
+          setup_file_system_watcher()
+        end
+      end
+
       def process_message_from_client(message)
         Steep.logger.info "Processing message from client: method=#{message[:method]}, id=#{message[:id]}"
         id = message[:id]
@@ -529,36 +556,20 @@ module Steep
             }
           )
 
-          progress = work_done_progress(SecureRandom.uuid)
-          if typecheck_automatically
-            progress.begin("Type checking", "loading projects...", request_id: fresh_request_id)
+          # The clients may not accept the work done progress until they send `initialized`, like VS Code, which handles
+          # `window/workDoneProgress/create` only after it. The project is loaded on `initialized` then, so that the
+          # clients show the progress, and on `initialize` for the other clients, like the CLI, which doesn't send it.
+          if work_done_progress_supported?
+            @loading_project_on_initialized = true
+          else
+            load_project()
           end
 
-          Steep.measure("Load files from disk...") do
-            controller.load(command_line_args: commandline_args)
+        when "initialized"
+          if @loading_project_on_initialized
+            @loading_project_on_initialized = false
+            load_project()
           end
-
-          start_workers()
-
-          index_library_signatures()
-
-          if typecheck_automatically
-            progress.end()
-          end
-
-          reset_project_file_mtimes()
-
-          if file_system_watcher_supported?
-            setup_file_system_watcher()
-          end
-
-          # controller.changed_paths.clear()
-
-          # if typecheck_automatically
-          #   if request = controller.make_request(guid: progress.guid, include_unchanged: true, progress: progress)
-          #     start_type_check(request: request, last_request: nil)
-          #   end
-          # end
 
         when "workspace/didChangeWatchedFiles"
           updated_watched_files = [] #: Array[Pathname]
@@ -1249,10 +1260,15 @@ module Steep
         signature_files = signature_files_in(changes)
         updated_paths = controller.pop_declaration_changes()
         generation = nil #: Integer?
+        progress = nil #: WorkDoneProgress?
 
         # The workers keep their environments while the declarations stay the same: an RBS file changed in its text only
         # goes to a worker with its validation job, which validates the content without updating the environments
         unless updated_paths.empty?
+          # Updating the environments with changed declarations takes a while in large projects
+          progress = work_done_progress(SecureRandom.uuid)
+          progress.begin("Updating type definitions", "Updating type definitions with #{changes.size} files...", request_id: fresh_request_id)
+
           case launcher
           when SpawnLauncher
             # The workers update their environments with the files by themselves
@@ -1270,12 +1286,14 @@ module Steep
             update_environments(service, changes, signature_files)
 
             if generation && generation == @environment_generation
+              progress&.report(nil, "Building type definitions...")
               warm_definitions(service)
             end
           ensure
             # Forks the generation of the latest update only, while the environments are not being updated. The workers
             # are forked even if the update fails, with the environments as they are.
             if generation && generation == @environment_generation
+              progress&.report(nil, "Starting workers...")
               forked = Thread::Queue.new
 
               job_queue << -> do
@@ -1286,6 +1304,8 @@ module Steep
 
               forked.pop
             end
+
+            progress&.end()
           end
         rescue ClosedQueueError
           # The main loop has stopped

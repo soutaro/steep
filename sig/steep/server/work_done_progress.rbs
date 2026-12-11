@@ -11,7 +11,12 @@ module Steep
 
       def begin: (String title, ?String? message, request_id: String) -> self
 
-      def report: (Integer percentage, ?String? message) -> self
+      # Reports the message with the last percentage when `percentage` is `nil`
+      #
+      # The percentage is always sent, because VS Code ignores the reports without percentages of a progress that began
+      # with a percentage.
+      #
+      def report: (Integer? percentage, ?String? message) -> self
 
       def end: (?String? message) -> self
     end

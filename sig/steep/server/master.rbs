@@ -250,6 +250,13 @@ module Steep
 
       @command_socket_mutex: Thread::Mutex
 
+      # `true` while the project is loaded on the `initialized` notification, not yet received
+      #
+      # The clients supporting the work done progress get the project loaded on `initialized`, because some of them,
+      # like VS Code, accept `window/workDoneProgress/create` only after sending it.
+      #
+      @loading_project_on_initialized: bool
+
       def initialize: (project: Project, reader: untyped, writer: untyped, launcher: SpawnLauncher | ForkLauncher, ?queue: Thread::Queue) -> void
 
       # Start the Steep language server
@@ -278,7 +285,9 @@ module Steep
       # itself before the environment thread has any job, and the workers start with them. The RBS files of the project
       # are indexed on the environment thread afterwards.
       #
-      def start_workers: () -> void
+      # `progress` reports the steps while the environments are being updated, before the workers start.
+      #
+      def start_workers: (?WorkDoneProgress? progress) -> void
 
       # Starts the threads of the workers while `#start` is running
       def start_worker_threads: () -> void
@@ -417,6 +426,8 @@ module Steep
       # declarations stay the same, the workers go on with their environments, and validate the changed RBS files from
       # the contents sent with their jobs.
       #
+      # A work done progress is reported while the environments are being updated with the changed declarations.
+      #
       def update_environment: () -> void
 
       # The symbols of the RBS declarations matching `query` in `TypeCheckDatabase`, for `workspace/symbol`
@@ -466,6 +477,9 @@ module Steep
       # Returns `true` if `relatedInformation` of diagnostics is supported by the client based on the `initialize` params
       #
       def related_information_supported?: () -> bool
+
+      # Loads the project, starts the workers, and reports the steps as a work done progress
+      def load_project: () -> void
 
       def process_message_from_client: (untyped message) -> void
 
