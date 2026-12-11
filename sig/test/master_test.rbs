@@ -30,8 +30,19 @@ class MasterTest < Minitest::Test
   # Sets up a project with `lib/customer.rb` and `sig/customer.rbs`, and a master with `ForkedWorkersLauncher` that forks
   # one worker of each generation, after `initialize` and the indexing
   #
-  # @rbs () { (Server::Master, LSPTestHelper::ForkedWorkersLauncher, Array[Server::WorkerProcess]) -> void } -> void
-  def with_forked_master: () { (Server::Master, LSPTestHelper::ForkedWorkersLauncher, Array[Server::WorkerProcess]) -> void } -> void
+  # @rbs (?initialize_params: Hash[Symbol, untyped]) { (Server::Master, LSPTestHelper::ForkedWorkersLauncher, Array[Server::WorkerProcess]) -> void } -> void
+  def with_forked_master: (?initialize_params: Hash[Symbol, untyped]) { (Server::Master, LSPTestHelper::ForkedWorkersLauncher, Array[Server::WorkerProcess]) -> void } -> void
+
+  # The `$/progress` values sent to the client, with the titles and the messages
+  #
+  # @rbs (Array[Server::Master::SendMessageJob]) -> Array[[String, String?]]
+  def progress_values: (Array[Server::Master::SendMessageJob]) -> Array[[ String, String? ]]
+
+  def test_progress_on_initialize: () -> untyped
+
+  def test_progress_on_signature_change: () -> untyped
+
+  def test_no_progress_when_declarations_stay: () -> untyped
 
   # Runs the job of the environment thread, and the jobs it gives to the main loop
   #

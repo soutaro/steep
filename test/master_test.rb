@@ -131,8 +131,8 @@ end
   # Sets up a project with `lib/customer.rb` and `sig/customer.rbs`, and a master with `ForkedWorkersLauncher` that forks
   # one worker of each generation, after `initialize` and the indexing
   #
-  # @rbs () { (Server::Master, LSPTestHelper::ForkedWorkersLauncher, Array[Server::WorkerProcess]) -> void } -> void
-  def with_forked_master
+  # @rbs (?initialize_params: Hash[Symbol, untyped]) { (Server::Master, LSPTestHelper::ForkedWorkersLauncher, Array[Server::WorkerProcess]) -> void } -> void
+  def with_forked_master(initialize_params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS)
     in_tmpdir do
       steepfile = current_dir + "Steepfile"
       steepfile.write(<<-EOF)
@@ -161,11 +161,120 @@ end
       )
       master.typecheck_automatically = false
 
-      master.process_message_from_client({ id: "initialize", method: "initialize", params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS })
+      master.process_message_from_client({ id: "initialize", method: "initialize", params: initialize_params })
+      master.process_message_from_client({ method: "initialized", params: {} })
       flush_queue(master.write_queue)
       run_environment_jobs(master)
 
       yield master, launcher, workers
+    end
+  end
+
+  # The `$/progress` values sent to the client, with the titles and the messages
+  #
+  # @rbs (Array[Server::Master::SendMessageJob]) -> Array[[String, String?]]
+  def progress_values(jobs)
+    jobs.filter_map do |job|
+      next unless job.dest == :client
+      next unless job.message[:method] == "$/progress"
+      value = job.message[:params][:value]
+      [value[:kind], value[:title] || value[:message]]
+    end
+  end
+
+  def test_progress_on_initialize
+    in_tmpdir do
+      steepfile = current_dir + "Steepfile"
+      steepfile.write(<<-EOF)
+target :lib do
+  check "lib"
+  signature "sig"
+end
+      EOF
+
+      (current_dir + "lib").mkpath
+      (current_dir + "sig").mkpath
+      (current_dir + "lib/customer.rb").write("class Customer\nend\n")
+      (current_dir + "sig/customer.rbs").write("class Customer\nend\n")
+
+      project = Project.new(steepfile_path: steepfile)
+      Project::DSL.parse(project, steepfile.read)
+
+      worker = Server::WorkerProcess.new(reader: nil, writer: nil, stderr: nil, wait_thread: nil, name: "test")
+      launcher = ForkedWorkersLauncher.new(worker)
+
+      master = Server::Master.new(project: project, reader: worker_reader, writer: worker_writer, launcher: launcher)
+      master.typecheck_automatically = false
+
+      master.process_message_from_client({
+        id: "initialize",
+        method: "initialize",
+        params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS.merge(capabilities: { window: { workDoneProgress: true } })
+      })
+
+      # The project is loaded on `initialized`, because VS Code accepts the progress only after sending it
+      assert_nil master.controller.type_check_service
+      assert_empty progress_values(flush_queue(master.write_queue))
+
+      master.process_message_from_client({ method: "initialized", params: {} })
+      assert_same master.controller.type_check_service, launcher.started_service
+
+      # The steps before the workers start are reported, even if the type checking doesn't start automatically
+      jobs = flush_queue(master.write_queue)
+      assert_equal(
+        [
+          ["begin", "Loading project"],
+          ["report", "Loading files..."],
+          ["report", "Updating type definitions with 2 files..."],
+          ["report", "Building type definitions..."],
+          ["report", "Starting workers..."],
+          ["end", nil]
+        ],
+        progress_values(jobs)
+      )
+
+      # The reports have the percentage, or VS Code ignores them
+      reports = jobs.filter_map { _1.message.dig(:params, :value) if _1.message.dig(:params, :value, :kind) == "report" }
+      assert_equal [0], reports.map { _1[:percentage] }.uniq
+    end
+  end
+
+  def test_progress_on_signature_change
+    with_forked_master(initialize_params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS.merge(capabilities: { window: { workDoneProgress: true } })) do |master, launcher, workers|
+      # A change of the declarations starts the progress of updating the type definitions
+      master.controller.push_file_change(current_dir + "sig/customer.rbs", "class Customer\n  def name: () -> String\nend\n")
+      request_type_check(master, current_dir + "sig/customer.rbs")
+
+      jobs = flush_queue(master.write_queue)
+      create = jobs.find { _1.message[:method] == "window/workDoneProgress/create" } or raise
+      token = create.message[:params][:token]
+      assert_equal [["begin", "Updating type definitions"]], progress_values(jobs.select { _1.message.dig(:params, :token) == token })
+
+      # The progress ends once the next generation of the workers is forked
+      environment_jobs = flush_queue(master.environment_queue)
+      run_environment_job(master, environment_jobs[0])
+
+      jobs = flush_queue(master.write_queue)
+      assert_equal(
+        [
+          ["report", "Building type definitions..."],
+          ["report", "Starting workers..."],
+          ["end", nil]
+        ],
+        progress_values(jobs.select { _1.message.dig(:params, :token) == token })
+      )
+      assert_equal 2, launcher.start_count
+    end
+  end
+
+  def test_no_progress_when_declarations_stay
+    with_forked_master(initialize_params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS.merge(capabilities: { window: { workDoneProgress: true } })) do |master, launcher, workers|
+      # A change of a Ruby file doesn't update the type definitions
+      master.controller.push_file_change(current_dir + "lib/customer.rb", "class Customer\n  def foo = 1\nend\n")
+      request_type_check(master, current_dir + "lib/customer.rb")
+
+      jobs = flush_queue(master.write_queue)
+      refute(progress_values(jobs).any? { _2 == "Updating type definitions" })
     end
   end
 

@@ -31,9 +31,14 @@ module Steep
         self
       end
 
+      # Reports the message with the last percentage when `percentage` is `nil`
+      #
+      # The percentage is always sent, because VS Code ignores the reports without percentages of a progress that began
+      # with a percentage.
+      #
       def report(percentage, message = nil)
-        @percentage = percentage
-        value = { kind: "report", percentage: percentage }
+        @percentage = percentage if percentage
+        value = { kind: "report", percentage: self.percentage }
         value[:message] = message if message
 
         sender.call(

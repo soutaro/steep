@@ -230,10 +230,11 @@ module Steep
         @pending_declaration_changes = Set[]
       end
 
-      def load(command_line_args:)
+      def load(command_line_args:, progress: nil)
         loader = Services::FileLoader.new(base_dir: project.base_dir)
 
         service = @type_check_service = Services::TypeCheckService.new(project: project)
+        progress&.report(nil, "Loading files...")
 
         project.targets.each do |target|
           signature_service = service.signature_services.fetch(target.name)
