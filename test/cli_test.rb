@@ -471,6 +471,27 @@ array[0] + 1
     end
   end
 
+  def test_check_utf8_signature_in_c_locale
+    in_tmpdir do
+      (current_dir + "Steepfile").write(<<~RUBY)
+        target :app do
+          signature "foo.rbs"
+          check "foo.rb"
+        end
+      RUBY
+
+      (current_dir + "foo.rbs").write("# café\nclass Foo\nend\n")
+      (current_dir + "foo.rb").write('1 + "2"')
+
+      push_env({ "LC_ALL" => "C" }) do
+        stdout, status = sh(*steep, "check")
+
+        refute_predicate status, :success?, stdout
+        assert_includes stdout, "Ruby::UnresolvedOverloading"
+      end
+    end
+  end
+
   def test_check_broken
     in_tmpdir do
       (current_dir + "Steepfile").write(<<-EOF)
