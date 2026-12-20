@@ -245,7 +245,7 @@ module Steep
           loader.each_path_in_target(target, command_line_args) do |path|
             absolute_path = project.absolute_path(path)
             files.add_path(absolute_path)
-            content = absolute_path.read
+            content = absolute_path.read(encoding: "UTF-8")
 
             # The environments get the content with the first update
             if kind = signature_kind(absolute_path)
