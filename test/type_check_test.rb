@@ -850,6 +850,34 @@ class TypeCheckTest < Minitest::Test
     )
   end
 
+  def test_flow_sensitive__csend_on_pure_call
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class Tree
+            attr_reader right: Tree?
+            attr_reader left: Tree?
+            attr_reader value: Integer
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          tree = Tree.new
+
+          if tree.right&.left
+            tree.right.left.value
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
+
   def test_flow_sensitive__csend2
     run_type_check_test(
       signatures: {

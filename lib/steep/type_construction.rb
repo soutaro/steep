@@ -2779,9 +2779,7 @@ module Steep
           send_type, constr =
             type_send(node, send_node: node, block_params: nil, block_body: nil, unwrap: true, tapp: tapp, hint: hint).to_ary
 
-          constr
-            .update_type_env { context.type_env.join(constr.context.type_env, context.type_env) }
-            .add_typing(node, type: union_type(send_type, AST::Builtin.nil_type))
+          constr.add_typing(node, type: union_type(send_type, AST::Builtin.nil_type))
         end
       when :block
         yield_self do
@@ -3546,6 +3544,7 @@ module Steep
         end
       end
 
+      receiver_env = constr.context.type_env
       if unwrap
         recv_type = unwrap(recv_type)
       end
@@ -3613,6 +3612,21 @@ module Steep
             )
           end
         end
+
+      if node.type == :csend
+        # The receiver runs even when &. skips the arguments and method call.
+        constr = constr.update_type_env do |env|
+          joined = receiver_env.join(env, receiver_env)
+          # LogicTypeInterpreter evaluates the non-nil branch as a regular send.
+          # Remember its purity without assuming the call actually ran.
+          regular_send = node.updated(:send)
+          if (call, _ = env.pure_method_calls[node]) && !joined[regular_send]
+            joined.add_pure_call(regular_send, call, nil)
+          else
+            joined
+          end
+        end
+      end
 
       Pair.new(type: type, constr: constr)
     end
