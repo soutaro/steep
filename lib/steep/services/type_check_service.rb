@@ -57,14 +57,12 @@ module Steep
             errors
           when typing && ignores
             errors = [] #: Array[Diagnostic::Ruby::Base]
-            error_lines = [] #: Array[Integer]
 
             used_comments = Set[].compare_by_identity #: Set[Source::IgnoreRanges::ignore]
 
             typing.errors.each do |diagnostic|
               case diagnostic.location
               when ::Parser::Source::Range
-                error_lines |= (diagnostic.location.first_line..diagnostic.location.last_line).to_a
                 if ignore = ignores.ignore?(diagnostic.location.first_line, diagnostic.location.last_line, diagnostic.diagnostic_code)
                   used_comments << ignore
                   next

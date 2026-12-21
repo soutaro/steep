@@ -234,27 +234,45 @@ module Steep
         end
       end
 
+      module MethodCallLocation
+        def self.of(node)
+          case node.type
+          when :send
+            loc = _ = nil
+            loc ||= node.loc.operator if node.loc.respond_to?(:operator) # steep:ignore NoMethod
+            loc ||= node.loc.selector if node.loc.respond_to?(:selector) # steep:ignore NoMethod
+            loc
+          when :block, :numblock, :itblock
+            node.children[0].loc.selector
+          end
+        end
+      end
+
       class NoMethod < Base
         attr_reader :type
         attr_reader :method
 
         def initialize(node:, type:, method:)
-          loc = case node.type
-                when :send
-                  loc = _ = nil
-                  loc ||= node.loc.operator if node.loc.respond_to?(:operator) # steep:ignore NoMethod
-                  loc ||= node.loc.selector if node.loc.respond_to?(:selector) # steep:ignore NoMethod
-                  loc
-                when :block, :numblock, :itblock
-                  node.children[0].loc.selector
-                end
-          super(node: node, location: loc || node.loc.expression)
+          super(node: node, location: MethodCallLocation.of(node) || node.loc.expression)
           @type = type
           @method = method
         end
 
         def header_line
           "Type `#{type}` does not have method `#{method}`"
+        end
+      end
+
+      class UntypedReceiver < Base
+        attr_reader :method_name
+
+        def initialize(node:, method_name:)
+          super(node: node, location: MethodCallLocation.of(node) || node.loc.expression)
+          @method_name = method_name
+        end
+
+        def header_line
+          "Method `#{method_name}` is called on `untyped` receiver"
         end
       end
 
@@ -1135,6 +1153,7 @@ module Steep
             UnresolvedOverloading => :error,
             UnsatisfiableConstraint => :hint,
             UnsupportedSyntax => :hint,
+            UntypedReceiver => nil,
           }
         ).freeze
       end
@@ -1198,6 +1217,7 @@ module Steep
             UnresolvedOverloading => :error,
             UnsatisfiableConstraint => :error,
             UnsupportedSyntax => :information,
+            UntypedReceiver => :hint,
           }
         ).freeze
       end
@@ -1262,6 +1282,7 @@ module Steep
             UnresolvedOverloading => :information,
             UnsatisfiableConstraint => :hint,
             UnsupportedSyntax => :hint,
+            UntypedReceiver => nil,
           }
         ).freeze
       end

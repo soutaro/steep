@@ -213,6 +213,16 @@
     code: Ruby::NoMethod
   - range:
       start:
+        line: 65
+        character: 11
+      end:
+        line: 65
+        character: 14
+    severity: ERROR
+    message: Method `foo` is called on `untyped` receiver
+    code: Ruby::UntypedReceiver
+  - range:
+      start:
         line: 68
         character: 11
       end:

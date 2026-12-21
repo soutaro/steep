@@ -1966,3 +1966,34 @@ The syntax is not currently supported by Steep.
 | - | - | - | - | - |
 | error | information | hint | hint | - |
 
+<a name='Ruby::UntypedReceiver'></a>
+## Ruby::UntypedReceiver
+
+A method is called on a receiver of type `untyped`.
+
+The call is not type checked, and `steep stats` counts it as an untyped call.
+
+### Ruby code
+
+```ruby
+x = _ = 123
+x.foo
+```
+
+### Diagnostic
+
+```
+test.rb:2:2: [error] Method `foo` is called on `untyped` receiver
+│ Diagnostic ID: Ruby::UntypedReceiver
+│
+└ x.foo
+    ~~~
+```
+
+
+### Severity
+
+| all_error | strict | default | lenient | silent |
+| - | - | - | - | - |
+| error | hint | - | - | - |
+
