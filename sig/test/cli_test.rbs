@@ -41,6 +41,20 @@ class CLITest < Minitest::Test
 
   def test_check_expectations_fail2: () -> untyped
 
+  def broken_library_project: () -> void
+
+  def test_check_with_expectations_library_diagnostics: () -> untyped
+
+  def test_check_save_expectations_library_diagnostics: () -> untyped
+
+  def test_check_with_expectations_library_not_validated: () -> untyped
+
+  def test_check_with_expectations_two_targets_share_broken_library: () -> untyped
+
+  def test_check_with_expectations_inline_diagnostics_are_not_outside_of_the_project: () -> untyped
+
+  def test_check_with_expectations_group_diagnostics_are_not_outside_of_the_project: () -> untyped
+
   def test_check__implicitly_returns_nil: () -> untyped
 
   def test_check_broken: () -> untyped
