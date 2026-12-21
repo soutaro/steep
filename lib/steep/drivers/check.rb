@@ -224,13 +224,18 @@ module Steep
           end
         end
 
-        if unexpected_count > 0 || missing_count > 0
+        out_of_project_count = print_out_of_project_diagnostics(project: project, all_files: all_files, notifications: notifications)
+
+        if unexpected_count > 0 || missing_count > 0 || out_of_project_count > 0
           stdout.puts
 
           stdout.puts Rainbow("Expectations unsatisfied:").bold.red
           stdout.puts "  #{expected_count} expected #{pluralize("diagnostic", expected_count)}"
           stdout.puts Rainbow("  + #{unexpected_count} unexpected #{pluralize("diagnostic", unexpected_count)}").green
           stdout.puts Rainbow("  - #{missing_count} missing #{pluralize("diagnostic", missing_count)}").red
+          if out_of_project_count > 0
+            stdout.puts Rainbow("  ! #{out_of_project_count} #{pluralize("diagnostic", out_of_project_count)} outside of the project").red
+          end
           1
         else
           stdout.puts Rainbow("Expectations satisfied:").bold.green
@@ -263,7 +268,48 @@ module Steep
 
         expectations_path.write(expectations.to_yaml)
         stdout.puts Rainbow("Saved expectations in #{expectations_path}...").bold
-        0
+
+        out_of_project_count = print_out_of_project_diagnostics(project: project, all_files: all_files, notifications: notifications)
+        if out_of_project_count > 0
+          stdout.puts Rainbow("#{out_of_project_count} #{pluralize("diagnostic", out_of_project_count)} outside of the project, which cannot be saved as expectations").bold.red
+          1
+        else
+          0
+        end
+      end
+
+      def print_out_of_project_diagnostics(project:, all_files:, notifications:)
+        project_files = Set.new(all_files)
+
+        diagnostics_by_path = {} #: Hash[Pathname, Array[untyped]]
+        notifications.each do |notification|
+          next if notification[:diagnostics].empty?
+
+          absolute_path = Steep::PathHelper.to_pathname!(notification[:uri])
+          next if project_files.include?(project.relative_path(absolute_path))
+          # Files of `inline: true` sources and groups are not in `all_files`, but they belong to the project.
+          next if project.group_for_path(absolute_path)
+
+          # Library files are type checked once per target, so the same diagnostic can be notified more than once.
+          (diagnostics_by_path[absolute_path] ||= []).concat(notification[:diagnostics])
+        end
+
+        return 0 if diagnostics_by_path.empty?
+
+        stdout.puts
+        stdout.puts Rainbow("Diagnostics in files outside of the project (cannot be expected):").bold.red
+
+        count = 0
+        diagnostics_by_path.sort_by {|path, _| path.to_s }.each do |absolute_path, diagnostics|
+          buffer = RBS::Buffer.new(name: project.relative_path(absolute_path), content: absolute_path.read)
+          printer = DiagnosticPrinter.new(buffer: buffer, stdout: stdout)
+          diagnostics.uniq.each do |diagnostic|
+            count += 1
+            printer.print(diagnostic, prefix: Rainbow("! ").red)
+          end
+        end
+
+        count
       end
 
       def print_result(project:, notifications:)
