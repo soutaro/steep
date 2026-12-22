@@ -111,6 +111,8 @@ module Steep
 
       def update_sources: (changes: Server::ChangeBuffer::changes) -> void
 
+      def same_content?: (Pathname path, Array[ContentChange] changes) -> bool
+
       def type_check_file: (target: Project::Target, subtyping: Subtyping::Check, path: Pathname, text: String) { () -> RBS::Resolver::ConstantResolver } -> SourceFile
 
       def self.type_check: (source: Source, subtyping: Subtyping::Check, constant_resolver: RBS::Resolver::ConstantResolver, cursor: Integer?) -> Typing
