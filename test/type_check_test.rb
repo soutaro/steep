@@ -119,6 +119,45 @@ class TypeCheckTest < Minitest::Test
     )
   end
 
+  def test_comparison_operators_are_not_setters
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class Comparison
+            def ==: (untyped) -> bool
+            def !=: (untyped) -> bool
+            def <=: (untyped) -> bool
+            def >=: (untyped) -> bool
+            def ===: (untyped) -> bool
+            def []=: (Integer, String) -> String
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class Comparison
+            def ==(other) = 1
+            def !=(other) = 1
+            def <=(other) = 1
+            def >=(other) = 1
+            def ===(other)
+              return 1
+            end
+            def []=(index, value)
+              1
+            end
+          end
+        RUBY
+      }
+    ) do |typings|
+      errors = typings.fetch("a.rb").errors
+      assert_equal [Diagnostic::Ruby::MethodBodyTypeMismatch] * 4 + [
+        Diagnostic::Ruby::ReturnTypeMismatch,
+        Diagnostic::Ruby::SetterBodyTypeMismatch
+      ], errors.map(&:class)
+    end
+  end
+
   def test_lambda_method
     run_type_check_test(
       signatures: {},

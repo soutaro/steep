@@ -29,6 +29,8 @@ class TypeCheckTest < Minitest::Test
 
   def test_setter_type: () -> untyped
 
+  def test_comparison_operators_are_not_setters: () -> untyped
+
   def test_lambda_method: () -> untyped
 
   def test_back_ref: () -> untyped
