@@ -16,7 +16,7 @@ module Steep
 
         attr_reader content: String
 
-        attr_reader node: Parser::AST::Node | nil | false
+        attr_reader node: AST::Ruby::ProgramNode | false
 
         attr_reader typing: Typing?
 
@@ -26,7 +26,7 @@ module Steep
 
         def initialize: (
           path: Pathname,
-          node: Parser::AST::Node | nil | false,
+          node: AST::Ruby::ProgramNode | false,
           content: String,
           typing: Typing?,
           ignores: Source::IgnoreRanges?,
@@ -38,7 +38,7 @@ module Steep
         # A file with the errors that stopped its type check
         def self.with_diagnostics: (path: Pathname, content: String, diagnostics: Array[Diagnostic::Ruby::Base]) -> SourceFile
 
-        def self.with_typing: (path: Pathname, content: String, typing: Typing, ignores: Source::IgnoreRanges, node: Parser::AST::Node?) -> SourceFile
+        def self.with_typing: (path: Pathname, content: String, typing: Typing, ignores: Source::IgnoreRanges, node: AST::Ruby::ProgramNode) -> SourceFile
 
         def self.no_data: (path: Pathname, content: String) -> SourceFile
 

@@ -29,7 +29,7 @@ module Steep
 
       attr_reader local_variable_types: Hash[Symbol, local_variable_entry]
 
-      attr_reader pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+      attr_reader pure_method_calls: Hash[AST::Ruby::Node, [MethodCall::Typed, AST::Types::t?]]
 
       attr_reader instance_variable_types: Hash[Symbol, AST::Types::t]
 
@@ -39,7 +39,14 @@ module Steep
 
       attr_reader constant_env: ConstantEnv
 
-      @pure_node_descendants: Hash[Parser::AST::Node, Set[Parser::AST::Node]]
+      # What the value of a pure method call depends on
+      #
+      # It is the name of a local variable, `:self`, or a node in the method call.
+      #
+      type pure_node_dependency = Symbol | AST::Ruby::Node
+
+      # The dependencies of the nodes of pure method calls
+      @pure_node_dependencies: Hash[AST::Ruby::Node, Set[pure_node_dependency]]
 
       def initialize: (
           ConstantEnv,
@@ -47,7 +54,7 @@ module Steep
           ?instance_variable_types: Hash[Symbol, AST::Types::t],
           ?global_types: Hash[Symbol, AST::Types::t],
           ?constant_types: Hash[RBS::TypeName, AST::Types::t],
-          ?pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+          ?pure_method_calls: Hash[AST::Ruby::Node, [MethodCall::Typed, AST::Types::t?]]
         ) -> void
 
       def update: (
@@ -55,7 +62,7 @@ module Steep
           ?instance_variable_types: Hash[Symbol, AST::Types::t],
           ?global_types: Hash[Symbol, AST::Types::t],
           ?constant_types: Hash[RBS::TypeName, AST::Types::t],
-          ?pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+          ?pure_method_calls: Hash[AST::Ruby::Node, [MethodCall::Typed, AST::Types::t?]]
         ) -> TypeEnv
 
       def merge: (
@@ -63,13 +70,13 @@ module Steep
           ?instance_variable_types: Hash[Symbol, AST::Types::t],
           ?global_types: Hash[Symbol, AST::Types::t],
           ?constant_types: Hash[RBS::TypeName, AST::Types::t],
-          ?pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+          ?pure_method_calls: Hash[AST::Ruby::Node, [MethodCall::Typed, AST::Types::t?]]
         ) -> TypeEnv
 
       # Returns type of `name`.
       #
       def []: (Symbol name) -> AST::Types::t?
-            | (Parser::AST::Node node) -> AST::Types::t?
+            | (AST::Ruby::Node node) -> AST::Types::t?
 
       # Tells the environment that local variables are updated.
       # Keeps their enforced types and invalidates related nodes.
@@ -87,14 +94,14 @@ module Steep
       # * Receives types of updated local variables and pure calls.
       # * The local variable types will be
       #
-      def refine_types: (?local_variable_types: Hash[Symbol, AST::Types::t], ?pure_call_types: Hash[Parser::AST::Node, AST::Types::t]) -> TypeEnv
+      def refine_types: (?local_variable_types: Hash[Symbol, AST::Types::t], ?pure_call_types: Hash[AST::Ruby::Node, AST::Types::t]) -> TypeEnv
 
       # Like `refine_types`, but does not invalidate pure calls on the refined local variables
       #
       # Use this for narrowing (not assignment): the variable's value is unchanged, so the earlier narrowing of
       # `x[:key]` still holds.
       #
-      def narrow_types: (?local_variable_types: Hash[Symbol, AST::Types::t], ?pure_call_types: Hash[Parser::AST::Node, AST::Types::t]) -> TypeEnv
+      def narrow_types: (?local_variable_types: Hash[Symbol, AST::Types::t], ?pure_call_types: Hash[AST::Ruby::Node, AST::Types::t]) -> TypeEnv
 
       def enforced_type: (Symbol name) -> AST::Types::t?
 
@@ -143,17 +150,27 @@ module Steep
       #
       def join: (*TypeEnv) -> TypeEnv
 
-      def add_pure_call: (Parser::AST::Node, MethodCall::Typed, AST::Types::t?) -> TypeEnv
+      def add_pure_call: (AST::Ruby::Node, MethodCall::Typed, AST::Types::t?) -> TypeEnv
 
-      def replace_pure_call_type: (Parser::AST::Node, AST::Types::t) -> TypeEnv
+      def replace_pure_call_type: (AST::Ruby::Node, AST::Types::t) -> TypeEnv
 
-      def invalidate_pure_node: (Parser::AST::Node) -> TypeEnv
+      def invalidate_pure_node: (AST::Ruby::Node) -> TypeEnv
+
+      # Invalidates the pure method calls that depend on `self`
+      #
+      def invalidate_self: () -> TypeEnv
 
       private
 
-      def pure_node_invalidation: (Enumerable[Parser::AST::Node] invalidated_nodes) -> Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+      def pure_node_invalidation: (Enumerable[AST::Ruby::Node] invalidated_nodes) -> Hash[AST::Ruby::Node, [MethodCall::Typed, AST::Types::t?]]
 
-      def invalidated_pure_nodes: (Parser::AST::Node) -> Set[Parser::AST::Node]
+      # Returns the pure method calls that depend on `invalidated`, a node, the name of a local variable, or `:self`
+      #
+      def invalidated_pure_nodes: (pure_node_dependency invalidated) -> Set[AST::Ruby::Node]
+
+      # Returns the name if the node is a local variable, `:self` if it is `self`, or the node itself
+      #
+      def pure_node_dependency: (AST::Ruby::Node) -> pure_node_dependency
 
       def local_variable_name?: (Symbol) -> bool
 

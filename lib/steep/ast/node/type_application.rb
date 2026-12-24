@@ -8,14 +8,6 @@ module Steep
           @location = location
         end
 
-        def node
-          @node || raise
-        end
-
-        def set_node(node)
-          @node = node
-        end
-
         def line
           location.start_line
         end

@@ -153,7 +153,7 @@ module Steep
       end
     end
 
-    def for_new_method(method_name, node, args:, self_type:, definition:)
+    def for_new_method(method_name, node, self_type:, definition:)
       annots = source.annotations(block: node, factory: checker.factory, context: nesting)
       instance_type, class_type = method_instance_and_class_types(self_type)
       # The types of the method are tested with `instance` and `class` of the class the method is defined on
@@ -320,8 +320,8 @@ module Steep
       [context.instance_type, context.class_type]
     end
 
-    def with_method_constr(method_name, node, args:, self_type:, definition:)
-      constr = for_new_method(method_name, node, args: args, self_type: self_type, definition: definition)
+    def with_method_constr(method_name, node, self_type:, definition:)
+      constr = for_new_method(method_name, node, self_type: self_type, definition: definition)
       constr.checker.push_variable_bounds(constr.variable_context.upper_bounds) do
         yield constr
       end
@@ -439,7 +439,7 @@ module Steep
           )
         elsif checker.factory.definition_builder.env.class_entry(implement_module_name.name, normalized:true)
           typing.add_error(
-            Diagnostic::Ruby::ClassModuleMismatch.new(node: node, name: new_module_name)
+            Diagnostic::Ruby::ClassModuleMismatch.new(node: node, name: new_module_name || implement_module_name.name)
           )
         end
       end
@@ -534,7 +534,7 @@ module Steep
         if !checker.factory.definition_builder.env.class_entry(implement_module_name.name, normalized: true) &&
           checker.factory.definition_builder.env.module_entry(implement_module_name.name, normalized: true)
           typing.add_error(
-            Diagnostic::Ruby::ClassModuleMismatch.new(node: node, name: new_class_name)
+            Diagnostic::Ruby::ClassModuleMismatch.new(node: node, name: new_class_name || implement_module_name.name)
           )
         end
       else
@@ -770,20 +770,26 @@ module Steep
     end
 
     def synthesize(node, hint: nil, condition: false)
-      Steep.logger.tagged(-> { "synthesize:(#{node.location&.yield_self {|loc| loc.expression.to_s.split(/:/, 2).last } || "-"})" }) do
+      Steep.logger.tagged(-> { "synthesize:(#{node.location.expression.start_line}:#{node.location.expression.start_column + 1})" }) do
         Steep.logger.debug node.type
-        case node.type
-        when :begin, :kwbegin
+        case node
+        when AST::Ruby::ProgramNode
           yield_self do
-            end_pos = node.loc.expression.end_pos
+            type, constr = synthesize(node.statements, hint: hint, condition: condition)
+            constr.add_typing(node, type: type)
+          end
 
-            *mid_nodes, last_node = each_child_node(node).to_a
+        when AST::Ruby::StatementsNode
+          yield_self do
+            end_pos = node.location.expression.end_pos
+
+            *mid_nodes, last_node = node.body
             if last_node
               pair = mid_nodes.inject(Pair.new(type: AST::Builtin.nil_type, constr: self)) do |pair, node|
                 pair.constr.synthesize(node).yield_self {|p| pair + p }.tap do |new_pair|
                   if new_pair.constr.context != pair.constr.context
                     # update context
-                    range = node.loc.expression.end_pos..end_pos
+                    range = node.location.expression.end_pos..end_pos
                     typing.cursor_context.set(range, new_pair.constr.context)
                   end
                 end
@@ -797,9 +803,29 @@ module Steep
             end
           end
 
-        when :lvasgn
+        when AST::Ruby::ParenthesesNode
           yield_self do
-            name, rhs = node.children
+            if body = node.body
+              type, constr = synthesize(body, hint: hint, condition: condition)
+              constr.add_typing(node, type: type)
+            else
+              add_typing(node, type: AST::Builtin.nil_type)
+            end
+          end
+
+        when AST::Ruby::BeginNode
+          type_begin(node, hint: hint, condition: condition)
+
+        when AST::Ruby::ElseNode, AST::Ruby::EnsureNode
+          yield_self do
+            type, constr = synthesize(node.statements, hint: hint)
+            constr.add_typing(node, type: type)
+          end
+
+        when AST::Ruby::LocalVariableWriteNode
+          yield_self do
+            name = node.name
+            rhs = node.value
 
             case name
             when :_, :__any__
@@ -820,44 +846,43 @@ module Steep
                 end
               end
 
-              if rhs
-                rhs_type, rhs_constr, _ = synthesize(rhs, hint: hint).to_ary
+              rhs_type, rhs_constr, _ = synthesize(rhs, hint: hint).to_ary
 
-                constr = rhs_constr.update_type_env do |type_env|
-                  var_type = rhs_type
+              constr = rhs_constr.update_type_env do |type_env|
+                var_type = rhs_type
 
-                  if enforced_type = type_env.enforced_type(name)
-                    if result = no_subtyping?(sub_type: rhs_type, super_type: enforced_type)
-                      typing.add_error(
-                        Diagnostic::Ruby::IncompatibleAssignment.new(
-                          node: node,
-                          lhs_type: enforced_type,
-                          rhs_type: rhs_type,
-                          result: result
-                        )
+                if enforced_type = type_env.enforced_type(name)
+                  if result = no_subtyping?(sub_type: rhs_type, super_type: enforced_type)
+                    typing.add_error(
+                      Diagnostic::Ruby::IncompatibleAssignment.new(
+                        node: node,
+                        lhs_type: enforced_type,
+                        rhs_type: rhs_type,
+                        result: result
                       )
+                    )
 
-                      var_type = enforced_type
-                    end
-
-                    if rhs_type.is_a?(AST::Types::Any)
-                      var_type = enforced_type
-                    end
+                    var_type = enforced_type
                   end
 
-                  type_env.assign_local_variable(name, var_type, enforced_type)
+                  if rhs_type.is_a?(AST::Types::Any)
+                    var_type = enforced_type
+                  end
                 end
 
-                constr.add_typing(node, type: rhs_type)
-              else
-                add_typing(node, type: enforced_type || AST::Builtin.any_type)
+                type_env.assign_local_variable(name, var_type, enforced_type)
               end
+
+              constr.add_typing(node, type: rhs_type)
             end
           end
 
-        when :lvar
+        when AST::Ruby::LocalVariableTargetNode
+          add_typing(node, type: context.type_env.enforced_type(node.name) || AST::Builtin.any_type)
+
+        when AST::Ruby::LocalVariableReadNode, AST::Ruby::ItLocalVariableReadNode
           yield_self do
-            var = node.children[0]
+            var = local_variable_name(node) || raise
 
             if SPECIAL_LVAR_NAMES.include?(var)
               add_typing node, type: AST::Builtin.any_type
@@ -870,90 +895,56 @@ module Steep
             end
           end
 
-        when :ivasgn
-          name = node.children[0]
-          rhs = node.children[1]
-
-          rhs_type, constr = synthesize(rhs, hint: context.type_env[name])
+        when AST::Ruby::InstanceVariableWriteNode
+          rhs_type, constr = synthesize(node.value, hint: context.type_env[node.name])
 
           constr.ivasgn(node, rhs_type)
 
-        when :ivar
+        when AST::Ruby::InstanceVariableReadNode
           yield_self do
-            name = node.children[0]
-
-            if type = context.type_env[name]
+            if type = context.type_env[node.name]
               add_typing(node, type: type)
             else
               fallback_to_any node
             end
           end
 
-        when :match_with_lvasgn
-          each_child_node(node) do |child|
-            synthesize(child)
-          end
+        when AST::Ruby::MatchWriteNode
+          synthesize_children(node.call)
           add_typing(node, type: AST::Builtin.any_type)
 
-        when :op_asgn
+        when AST::Ruby::LocalVariableOperatorWriteNode, AST::Ruby::InstanceVariableOperatorWriteNode,
+          AST::Ruby::ClassVariableOperatorWriteNode, AST::Ruby::GlobalVariableOperatorWriteNode,
+          AST::Ruby::CallOperatorWriteNode, AST::Ruby::IndexOperatorWriteNode
           yield_self do
-            lhs, op, rhs = node.children
-
-            case lhs.type
-            when :lvasgn
-              var_node = lhs.updated(:lvar)
-              send_node = rhs.updated(:send, [var_node, op, rhs])
-              new_node = node.updated(:lvasgn, [lhs.children[0], send_node])
-
+            if new_node = expand_operator_write_node(node)
               type, constr = synthesize(new_node, hint: hint)
 
               constr.add_typing(node, type: type)
-
-            when :ivasgn
-              var_node = lhs.updated(:ivar)
-              send_node = rhs.updated(:send, [var_node, op, rhs])
-              new_node = node.updated(:ivasgn, [lhs.children[0], send_node])
-
-              type, constr = synthesize(new_node, hint: hint)
-
-              constr.add_typing(node, type: type)
-
-            when :cvasgn
-              var_node = lhs.updated(:cvar)
-              send_node = rhs.updated(:send, [var_node, op, rhs])
-              new_node = node.updated(:cvasgn, [lhs.children[0], send_node])
-
-              type, constr = synthesize(new_node, hint: hint)
-
-              constr.add_typing(node, type: type)
-
-            when :gvasgn
-              var_node = lhs.updated(:gvar)
-              send_node = rhs.updated(:send, [var_node, op, rhs])
-              new_node = node.updated(:gvasgn, [lhs.children[0], send_node])
-
-              type, constr = synthesize(new_node, hint: hint)
-
-              constr.add_typing(node, type: type)
-
-            when :send
-              new_rhs = rhs.updated(:send, [lhs, node.children[1], node.children[2]])
-              new_node = lhs.updated(:send, [lhs.children[0], :"#{lhs.children[1]}=", *lhs.children.drop(2), new_rhs])
-
-              type, constr = synthesize(new_node, hint: hint)
-
-              constr.add_typing(node, type: type)
-
             else
-              Steep.logger.error("Unexpected op_asgn lhs: #{lhs.type}")
+              Steep.logger.error("Unexpected operator assignment: #{node.type} with `&.`")
 
-              _, constr = synthesize(rhs)
+              _, constr = synthesize(node.value)
               constr.add_typing(node, type: AST::Builtin.any_type)
             end
           end
 
-        when :super
+        when AST::Ruby::ConstantOperatorWriteNode, AST::Ruby::ConstantPathOperatorWriteNode
           yield_self do
+            Steep.logger.error("Unexpected operator assignment: #{node.type}")
+
+            _, constr = synthesize(node.value)
+            constr.add_typing(node, type: AST::Builtin.any_type)
+          end
+
+        when AST::Ruby::SuperNode
+          yield_self do
+            if literal_block(node)
+              next synthesize_sendish(node, hint: hint, tapp: nil)
+            end
+
+            arguments = call_arguments(node)
+
             if self_type && method_context!.method
               if super_def = method_context!.super_method
                 super_method = Interface::Shape::Entry.new(
@@ -970,9 +961,8 @@ module Steep
                   receiver_type: self_type,
                   method_name: method_context!.name || raise("method context must have a name"),
                   method: super_method,
-                  arguments: node.children,
-                  block_params: nil,
-                  block_body: nil,
+                  arguments: arguments,
+                  block: nil,
                   tapp: nil,
                   hint: hint
                 )
@@ -999,26 +989,85 @@ module Steep
                   fallback_to_any(node) { error }
                 end
               else
-                type_check_untyped_args(node.children).fallback_to_any(node) do
+                type_check_untyped_args(arguments).fallback_to_any(node) do
                   Diagnostic::Ruby::UnexpectedSuper.new(node: node, method: method_context!.name)
                 end
               end
             else
-              type_check_untyped_args(node.children).fallback_to_any(node)
+              type_check_untyped_args(arguments).fallback_to_any(node)
             end
           end
 
-        when :def
-          yield_self do
-            # @type var node: Parser::AST::Node & Parser::AST::_DefNode
+        when AST::Ruby::DefNode
+          if receiver_node = node.receiver
+            synthesize(receiver_node).type.tap do |self_type|
+              self_type = expand_self(self_type)
+              definition =
+                case self_type
+                when AST::Types::Name::Instance
+                  name = self_type.name
+                  checker.factory.definition_builder.build_instance(name)
+                when AST::Types::Name::Singleton
+                  name = self_type.name
+                  checker.factory.definition_builder.build_singleton(name)
+                end
 
-            name, args_node, body_node = node.children
+              new = for_new_method(
+                node.name,
+                node,
+                self_type: self_type,
+                definition: definition
+              )
+              new.typing.cursor_context.set_node_context(node, new.context)
+              new.typing.cursor_context.set_body_context(node, new.context)
 
+              new.method_context!.tap do |method_context|
+                if method_context.method
+                  method_name =
+                    case self_type
+                    when AST::Types::Name::Instance
+                      InstanceMethodName.new(type_name: method_context.method.implemented_in || raise, method_name: node.name)
+                    when AST::Types::Name::Singleton
+                      SingletonMethodName.new(type_name: method_context.method.implemented_in || raise, method_name: node.name)
+                    end
+
+                  new.typing.source_index.add_definition(method: method_name, definition: node)
+                end
+              end
+
+              if parameters = node.parameters
+                new = new.synthesize_children(parameters)
+              end
+
+              unless empty_body?(node.body)
+                return_type = expand_alias(new.method_context!.return_type)
+                if !return_type.is_a?(AST::Types::Void)
+                  new.check(node.body, return_type) do |return_type, actual_type, result|
+                    typing.add_error(
+                      Diagnostic::Ruby::MethodBodyTypeMismatch.new(
+                        node: node,
+                        expected: return_type,
+                        actual: actual_type,
+                        result: result
+                      )
+                    )
+                  end
+                else
+                  new.synthesize(node.body)
+                end
+              end
+            end
+
+            if receiver_node.is_a?(AST::Ruby::SelfNode)
+              module_context.defined_module_methods << node.name
+            end
+
+            add_typing(node, type: AST::Builtin::Symbol.instance_type)
+          else
             with_method_constr(
-              name,
+              node.name,
               node,
-              args: args_node.children,
-              self_type: module_context&.instance_type,
+              self_type: module_context.instance_type,
               definition: module_context&.instance_definition
             ) do |new|
               # @type var new: TypeConstruction
@@ -1029,180 +1078,89 @@ module Steep
               new.method_context!.tap do |method_context|
                 if method_context.method
                   if owner = method_context.method.implemented_in || method_context.method.defined_in
-                    method_name = InstanceMethodName.new(type_name: owner, method_name: name)
+                    method_name = InstanceMethodName.new(type_name: owner, method_name: node.name)
                     new.typing.source_index.add_definition(method: method_name, definition: node)
                   end
                 end
               end
 
-              new = new.synthesize_children(args_node)
+              if parameters = node.parameters
+                new = new.synthesize_children(parameters)
+              end
 
-              body_pair = if body_node
-                            return_type = expand_alias(new.method_context!.return_type)
-                            if !return_type.is_a?(AST::Types::Void)
-                              new.check(body_node, return_type) do |_, actual_type, result|
-                                if new.method_context!.attribute_setter?
-                                  typing.add_error(
-                                    Diagnostic::Ruby::SetterBodyTypeMismatch.new(
-                                      node: node,
-                                      expected: new.method_context!.return_type,
-                                      actual: actual_type,
-                                      result: result,
-                                      method_name: new.method_context!.name
-                                    )
-                                  )
-                                else
-                                  typing.add_error(
-                                    Diagnostic::Ruby::MethodBodyTypeMismatch.new(
-                                      node: node,
-                                      expected: new.method_context!.return_type,
-                                      actual: actual_type,
-                                      result: result
-                                    )
-                                  )
-                                end
-                              end
-                            else
-                              new.synthesize(body_node)
-                            end
-                          else
-                            return_type = expand_alias(new.method_context!.return_type)
-                            if !return_type.is_a?(AST::Types::Void)
-                              result = check_relation(sub_type: AST::Builtin.nil_type, super_type: return_type)
-                              if result.failure?
-                                if new.method_context!.attribute_setter?
-                                  typing.add_error(
-                                    Diagnostic::Ruby::SetterBodyTypeMismatch.new(
-                                      node: node,
-                                      expected: new.method_context!.return_type,
-                                      actual: AST::Builtin.nil_type,
-                                      result: result,
-                                      method_name: new.method_context!.name
-                                    )
-                                  )
-                                else
-                                  typing.add_error(
-                                    Diagnostic::Ruby::MethodBodyTypeMismatch.new(
-                                      node: node,
-                                      expected: new.method_context!.return_type,
-                                      actual: AST::Builtin.nil_type,
-                                      result: result
-                                    )
-                                  )
-                                end
-                              end
-                            end
-
-                            Pair.new(type: AST::Builtin.nil_type, constr: new)
-                          end
-
-              if body_node
-                # Add context to ranges from the end of the method body to the beginning of the `end` keyword
-                if node.loc.end
-                  # Skip end-less def
-                  begin_pos = body_node.loc.expression.end_pos
-                  end_pos = node.loc.end.begin_pos
-                  typing.cursor_context.set(begin_pos..end_pos, body_pair.context)
+              return_type = expand_alias(new.method_context!.return_type)
+              body_pair =
+                if !return_type.is_a?(AST::Types::Void)
+                  new.check(node.body, return_type) do |_, actual_type, result|
+                    if new.method_context!.attribute_setter?
+                      typing.add_error(
+                        Diagnostic::Ruby::SetterBodyTypeMismatch.new(
+                          node: node,
+                          expected: new.method_context!.return_type,
+                          actual: actual_type,
+                          result: result,
+                          method_name: new.method_context!.name
+                        )
+                      )
+                    else
+                      typing.add_error(
+                        Diagnostic::Ruby::MethodBodyTypeMismatch.new(
+                          node: node,
+                          expected: new.method_context!.return_type,
+                          actual: actual_type,
+                          result: result
+                        )
+                      )
+                    end
+                  end
+                else
+                  new.synthesize(node.body)
                 end
+
+              if end_keyword = node.location.end_keyword
+                # Add context to ranges from the end of the method body to the beginning of the `end` keyword
+                # Skip end-less def
+                begin_pos = last_statements(node.body).location.expression.end_pos
+                typing.cursor_context.set(begin_pos..end_keyword.start_pos, body_pair.context)
               end
 
               if module_context
-                module_context.defined_instance_methods << node.children[0]
+                module_context.defined_instance_methods << node.name
               end
 
               add_typing(node, type: AST::Builtin::Symbol.instance_type)
             end
           end
 
-        when :defs
-          synthesize(node.children[0]).type.tap do |self_type|
-            self_type = expand_self(self_type)
-            definition =
-              case self_type
-              when AST::Types::Name::Instance
-                name = self_type.name
-                checker.factory.definition_builder.build_instance(name)
-              when AST::Types::Name::Singleton
-                name = self_type.name
-                checker.factory.definition_builder.build_singleton(name)
-              end
-
-            args_node = node.children[2]
-            new = for_new_method(
-              node.children[1],
-              node,
-              args: args_node.children,
-              self_type: self_type,
-              definition: definition
-            )
-            new.typing.cursor_context.set_node_context(node, new.context)
-            new.typing.cursor_context.set_body_context(node, new.context)
-
-            new.method_context!.tap do |method_context|
-              if method_context.method
-                name_ = node.children[1]
-
-                method_name =
-                  case self_type
-                  when AST::Types::Name::Instance
-                    InstanceMethodName.new(type_name: method_context.method.implemented_in || raise, method_name: name_)
-                  when AST::Types::Name::Singleton
-                    SingletonMethodName.new(type_name: method_context.method.implemented_in || raise, method_name: name_)
-                  end
-
-                new.typing.source_index.add_definition(method: method_name, definition: node)
-              end
+        when AST::Ruby::ArgumentsNode
+          # The value given to `return`, `break`, and `next`
+          yield_self do
+            if (argument = node.arguments.first) && node.arguments.size == 1
+              type, constr = synthesize(argument, hint: hint)
+            else
+              # It evaluates to an array
+              array = AST::Ruby::ArrayNode.new(
+                elements: node.arguments,
+                location: AST::Ruby::ArrayNode::Location.new(expression: node.location.expression, opening: nil, closing: nil)
+              )
+              type, constr = synthesize(array, hint: hint)
             end
 
-            new = new.synthesize_children(args_node)
-
-            each_child_node(node.children[2]) do |arg|
-              new.synthesize(arg)
-            end
-
-            if node.children[3]
-              return_type = expand_alias(new.method_context!.return_type)
-              if !return_type.is_a?(AST::Types::Void)
-                new.check(node.children[3], return_type) do |return_type, actual_type, result|
-                  typing.add_error(
-                    Diagnostic::Ruby::MethodBodyTypeMismatch.new(
-                      node: node,
-                      expected: return_type,
-                      actual: actual_type,
-                      result: result
-                    )
-                  )
-                end
-              else
-                new.synthesize(node.children[3])
-              end
-            end
+            constr.add_typing(node, type: type)
           end
 
-          if node.children[0].type == :self
-            module_context.defined_module_methods << node.children[1]
-          end
-
-          add_typing(node, type: AST::Builtin::Symbol.instance_type)
-
-        when :return
+        when AST::Ruby::ReturnNode
           yield_self do
             method_return_type =
               if method_context
                 expand_alias(method_context.return_type)
               end
 
-            case node.children.size
-            when 0
+            if arguments = node.arguments
+              value_type, constr = synthesize(arguments, hint: method_return_type)
+            else
               value_type = AST::Builtin.nil_type
               constr = self
-            when 1
-              return_value_node = node.children[0]
-              value_type, constr = synthesize(return_value_node, hint: method_return_type)
-            else
-              # It returns an array
-              array = node.updated(:array)
-              value_type, constr = synthesize(array, hint: method_return_type)
             end
 
             if method_return_type
@@ -1237,8 +1195,8 @@ module Steep
             constr.add_typing(node, type: AST::Builtin.bottom_type)
           end
 
-        when :break
-          value = node.children[0]
+        when AST::Ruby::BreakNode
+          value = node.arguments
 
           if break_context
             # The block call or the loop evaluates to the value, and gets the type of it after the body is type checked
@@ -1277,8 +1235,8 @@ module Steep
 
           add_typing(node, type: AST::Builtin.bottom_type)
 
-        when :next
-          value = node.children[0]
+        when AST::Ruby::NextNode
+          value = node.arguments
 
           if break_context
             if next_type = break_context.next_type
@@ -1297,49 +1255,25 @@ module Steep
 
           add_typing(node, type: AST::Builtin.bottom_type)
 
-        when :retry
+        when AST::Ruby::RetryNode
           add_typing(node, type: AST::Builtin.bottom_type)
 
-        when :procarg0
+        when AST::Ruby::MultiTargetNode
+          # Destructuring parameters
           yield_self do
             constr = self #: TypeConstruction
 
-            node.children.each do |arg|
-              if arg.is_a?(Symbol)
-                if SPECIAL_LVAR_NAMES === arg
-                  _, constr = add_typing(node, type: AST::Builtin.any_type)
-                else
-                  type = context.type_env[arg]
-
-                  if type
-                    _, constr = add_typing(node, type: type)
-                  else
-                    type = AST::Builtin.any_type
-                    _, constr = lvasgn(node, type)
-                  end
-                end
-              else
-                _, constr = constr.synthesize(arg)
-              end
+            multiple_targets(node).each do |param|
+              param = param.expression if param.is_a?(AST::Ruby::SplatNode)
+              _, constr = constr.synthesize(param) if param
             end
 
             Pair.new(constr: constr, type: AST::Builtin.any_type)
           end
 
-        when :mlhs
+        when AST::Ruby::RequiredParameterNode, AST::Ruby::RequiredKeywordParameterNode
           yield_self do
-            constr = self #: TypeConstruction
-
-            node.children.each do |arg|
-              _, constr = constr.synthesize(arg)
-            end
-
-            Pair.new(constr: constr, type: AST::Builtin.any_type)
-          end
-
-        when :arg, :kwarg
-          yield_self do
-            var = node.children[0]
+            var = node.name
 
             if SPECIAL_LVAR_NAMES.include?(var)
               add_typing(node, type: AST::Builtin.any_type)
@@ -1355,10 +1289,10 @@ module Steep
             end
           end
 
-        when :optarg, :kwoptarg
+        when AST::Ruby::OptionalParameterNode, AST::Ruby::OptionalKeywordParameterNode
           yield_self do
-            var = node.children[0]
-            rhs = node.children[1]
+            var = node.name
+            rhs = node.value
 
             if SPECIAL_LVAR_NAMES.include?(var)
               synthesize(rhs)
@@ -1385,9 +1319,9 @@ module Steep
             end
           end
 
-        when :restarg
+        when AST::Ruby::RestParameterNode
           yield_self do
-            var = node.children[0]
+            var = node.name
 
             if !var || SPECIAL_LVAR_NAMES.include?(var)
               return add_typing(node, type: AST::Builtin.any_type)
@@ -1406,9 +1340,9 @@ module Steep
             add_typing(node, type: type)
           end
 
-        when :kwrestarg
+        when AST::Ruby::KeywordRestParameterNode
           yield_self do
-            var = node.children[0]
+            var = node.name
 
             if !var || SPECIAL_LVAR_NAMES.include?(var)
               return add_typing(node, type: AST::Builtin.any_type)
@@ -1426,53 +1360,41 @@ module Steep
             add_typing(node, type: type)
           end
 
-        when :float
+        when AST::Ruby::ImplicitRestNode, AST::Ruby::BlockParameterNode
+          add_typing(node, type: AST::Builtin.any_type)
+
+        when AST::Ruby::FloatNode
           add_typing(node, type: AST::Builtin::Float.instance_type)
 
-        when :rational
+        when AST::Ruby::RationalNode
           add_typing(node, type: AST::Types::Name::Instance.new(name: RBS::TypeName.parse("::Rational"), args: []))
 
-        when :complex
+        when AST::Ruby::ImaginaryNode
           add_typing(node, type: AST::Types::Name::Instance.new(name: RBS::TypeName.parse("::Complex"), args: []))
 
-        when :nil
+        when AST::Ruby::NilNode
           add_typing(node, type: AST::Builtin.nil_type)
 
-        when :int
-          yield_self do
-            literal_type = test_literal_type(node.children[0], hint)
+        when AST::Ruby::IntegerNode
+          add_typing(node, type: test_literal_type(node.value, hint) || AST::Builtin::Integer.instance_type)
 
-            if literal_type
-              add_typing(node, type: literal_type)
-            else
-              add_typing(node, type: AST::Builtin::Integer.instance_type)
-            end
-          end
+        when AST::Ruby::SourceLineNode
+          add_typing(node, type: AST::Builtin::Integer.instance_type)
 
-        when :sym
-          yield_self do
-            literal_type = test_literal_type(node.children[0], hint)
+        when AST::Ruby::SymbolNode
+          add_typing(node, type: test_literal_type(node.unescaped.to_sym, hint) || AST::Builtin::Symbol.instance_type)
 
-            if literal_type
-              add_typing(node, type: literal_type)
-            else
-              add_typing(node, type: AST::Builtin::Symbol.instance_type)
-            end
-          end
+        when AST::Ruby::StringNode
+          add_typing(node, type: test_literal_type(node.unescaped, hint) || AST::Builtin::String.instance_type)
 
-        when :str
-          yield_self do
-            literal_type = test_literal_type(node.children[0], hint)
+        when AST::Ruby::SourceFileNode
+          add_typing(node, type: AST::Builtin::String.instance_type)
 
-            if literal_type
-              add_typing(node, type: literal_type)
-            else
-              add_typing(node, type: AST::Builtin::String.instance_type)
-            end
-          end
+        when AST::Ruby::SourceEncodingNode
+          add_typing(node, type: AST::Types::Name::Instance.new(name: RBS::TypeName.parse("::Encoding"), args: []))
 
-        when :true, :false
-          ty = node.type == :true ? AST::Types::Literal.new(value: true) : AST::Types::Literal.new(value: false)
+        when AST::Ruby::TrueNode, AST::Ruby::FalseNode
+          ty = AST::Types::Literal.new(value: node.is_a?(AST::Ruby::TrueNode))
 
           case
           when hint && check_relation(sub_type: ty, super_type: hint).success? && !hint.is_a?(AST::Types::Any) && !hint.is_a?(AST::Types::Top)
@@ -1483,9 +1405,9 @@ module Steep
             add_typing(node, type: AST::Types::Boolean.instance)
           end
 
-        when :hash, :kwargs
-          # :kwargs happens for method calls with keyword argument, but the method doesn't have keyword params.
-          # Conversion from kwargs to hash happens, and this when-clause is to support it.
+        when AST::Ruby::HashNode, AST::Ruby::KeywordHashNode
+          # KeywordHashNode happens for method calls with keyword argument, but the method doesn't have keyword params.
+          # Conversion from keywords to hash happens, and this when-clause is to support it.
           type_hash(node, hint: hint).tap do |pair|
             if pair.type == AST::Builtin::Hash.instance_type(fill_untyped: true)
               case hint
@@ -1499,61 +1421,71 @@ module Steep
             end
           end
 
-        when :dstr, :xstr
-          each_child_node(node) do |child|
+        when AST::Ruby::ImplicitNode
+          yield_self do
+            type, constr = synthesize(node.value, hint: hint)
+            constr.add_typing(node, type: type)
+          end
+
+        when AST::Ruby::InterpolatedStringNode, AST::Ruby::InterpolatedXStringNode, AST::Ruby::XStringNode
+          node.each_child_node do |child|
             synthesize(child)
           end
 
           add_typing(node, type: AST::Builtin::String.instance_type)
 
-        when :dsym
-          each_child_node(node) do |child|
+        when AST::Ruby::InterpolatedSymbolNode
+          node.each_child_node do |child|
             synthesize(child)
           end
 
           add_typing(node, type: AST::Builtin::Symbol.instance_type)
 
-        when :class
+        when AST::Ruby::EmbeddedStatementsNode
           yield_self do
-            constr = self
-
-            # @type var name_node: Parser::AST::Node
-            # @type var super_node: Parser::AST::Node?
-
-            name_node, super_node, _ = node.children
-
-            if name_node.type == :const
-              _, constr, class_name = synthesize_constant_decl(name_node, name_node.children[0], name_node.children[1]) do
-                typing.add_error(
-                  Diagnostic::Ruby::UnknownConstant.new(node: name_node, name: name_node.children[1]).class!
-                )
-              end
-
-              if class_name
-                check_deprecation_constant(class_name, name_node, name_node.location.expression)
-              end
+            if statements = node.statements
+              type, constr = synthesize(statements)
+              constr.add_typing(node, type: type)
             else
-              _, constr = synthesize(name_node)
+              add_typing(node, type: AST::Builtin.nil_type)
+            end
+          end
+
+        when AST::Ruby::EmbeddedVariableNode
+          yield_self do
+            type, constr = synthesize(node.variable)
+            constr.add_typing(node, type: type)
+          end
+
+        when AST::Ruby::ClassNode
+          yield_self do
+            name_node = node.constant_path
+            super_node = node.superclass
+
+            _, constr, class_name = synthesize_constant_decl(name_node, constant_parent(name_node), node.name) do
+              typing.add_error(
+                Diagnostic::Ruby::UnknownConstant.new(node: name_node, name: node.name).class!
+              )
             end
 
             if class_name
+              check_deprecation_constant(class_name, name_node, name_node.location.expression)
               typing.source_index.add_definition(constant: class_name, definition: name_node, declaration: node)
             end
 
-            if super_node
-              if super_node.type == :const
-                _, constr, super_name = constr.synthesize_constant(super_node, super_node.children[0], super_node.children[1]) do
-                  typing.add_error(
-                    Diagnostic::Ruby::UnknownConstant.new(node: super_node, name: super_node.children[1]).class!
-                  )
-                end
-
-                if super_name
-                  typing.source_index.add_reference(constant: super_name, ref: super_node)
-                end
-              else
-                _, constr = synthesize(super_node, hint: nil, condition: false)
+            case super_node
+            when AST::Ruby::ConstantReadNode, AST::Ruby::ConstantPathNode
+              _, constr, super_name = constr.synthesize_constant(super_node, constant_parent(super_node), super_node.name) do
+                typing.add_error(
+                  Diagnostic::Ruby::UnknownConstant.new(node: super_node, name: super_node.name).class!
+                )
               end
+
+              if super_name
+                typing.source_index.add_reference(constant: super_name, ref: super_node)
+              end
+            when AST::Ruby::Node
+              _, constr = synthesize(super_node, hint: nil, condition: false)
             end
 
             with_class_constr(node, class_name, super_name) do |constructor|
@@ -1566,7 +1498,7 @@ module Steep
               constructor.typing.cursor_context.set_node_context(node, constructor.context)
               constructor.typing.cursor_context.set_body_context(node, constructor.context)
 
-              constructor.synthesize(node.children[2]) if node.children[2]
+              constructor.synthesize(node.body)
 
               if constructor.module_context&.implement_name && !namespace_module?(node)
                 constructor.validate_method_definitions(node, constructor.module_context.implement_name || raise)
@@ -1576,26 +1508,16 @@ module Steep
             add_typing(node, type: AST::Builtin.nil_type)
           end
 
-        when :module
+        when AST::Ruby::ModuleNode
           yield_self do
-            constr = self
+            name_node = node.constant_path
 
-            # @type var name_node: Parser::AST::Node
-            name_node, _ = node.children
-
-            if name_node.type == :const
-              _, constr, module_name = synthesize_constant_decl(name_node, name_node.children[0], name_node.children[1]) do
-                typing.add_error Diagnostic::Ruby::UnknownConstant.new(node: name_node, name: name_node.children[1]).module!
-              end
-
-              if module_name
-                check_deprecation_constant(module_name, name_node, name_node.location.expression)
-              end
-            else
-              _, constr = synthesize(name_node)
+            _, constr, module_name = synthesize_constant_decl(name_node, constant_parent(name_node), node.name) do
+              typing.add_error Diagnostic::Ruby::UnknownConstant.new(node: name_node, name: node.name).module!
             end
 
             if module_name
+              check_deprecation_constant(module_name, name_node, name_node.location.expression)
               constr.typing.source_index.add_definition(constant: module_name, definition: name_node, declaration: node)
             end
 
@@ -1609,7 +1531,7 @@ module Steep
               constructor.typing.cursor_context.set_node_context(node, constructor.context)
               constructor.typing.cursor_context.set_body_context(node, constructor.context)
 
-              constructor.synthesize(node.children[1]) if node.children[1]
+              constructor.synthesize(node.body)
 
               if constructor.module_context&.implement_name && !namespace_module?(node)
                 constructor.validate_method_definitions(node, constructor.module_context.implement_name || raise)
@@ -1619,9 +1541,9 @@ module Steep
             add_typing(node, type: AST::Builtin.nil_type)
           end
 
-        when :sclass
+        when AST::Ruby::SingletonClassNode
           yield_self do
-            type, constr = synthesize(node.children[0]).to_ary
+            type, constr = synthesize(node.expression).to_ary
 
             with_sclass_constr(node, type) do |constructor|
               unless constructor
@@ -1637,7 +1559,7 @@ module Steep
               constructor.typing.cursor_context.set_node_context(node, constructor.context)
               constructor.typing.cursor_context.set_body_context(node, constructor.context)
 
-              constructor.synthesize(node.children[1]) if node.children[1]
+              constructor.synthesize(node.body)
 
               if constructor.module_context.instance_definition && module_context.module_definition
                 if constructor.module_context.instance_definition.type_name == module_context.module_definition.type_name
@@ -1649,15 +1571,12 @@ module Steep
             constr.add_typing(node, type: AST::Builtin.nil_type)
           end
 
-        when :self
+        when AST::Ruby::SelfNode
           add_typing node, type: AST::Types::Self.instance
 
-        when :cbase
-          add_typing node, type: AST::Types::Void.instance
-
-        when :const
+        when AST::Ruby::ConstantReadNode, AST::Ruby::ConstantPathNode
           yield_self do
-            type, constr, name = synthesize_constant(node, node.children[0], node.children[1])
+            type, constr, name = synthesize_constant(node, constant_parent(node), node.name)
 
             if name
               typing.source_index.add_reference(constant: name, ref: node)
@@ -1667,24 +1586,35 @@ module Steep
             Pair.new(type: type, constr: constr)
           end
 
-        when :casgn
+        when AST::Ruby::ConstantWriteNode, AST::Ruby::ConstantPathWriteNode
           yield_self do
-            constant_type, constr, constant_name = synthesize_constant_decl(nil, node.children[0], node.children[1]) do
+            if node.is_a?(AST::Ruby::ConstantPathWriteNode)
+              target = node.target
+              parent_node = constant_parent(target)
+              name = target.name
+              name_location = target.location.name
+            else
+              name = node.name
+              name_location = node.location.name
+            end
+
+            constant_type, constr, constant_name = synthesize_constant_decl(nil, parent_node, name) do
               typing.add_error(
                 Diagnostic::Ruby::UnknownConstant.new(
                   node: node,
-                  name: node.children[1]
+                  name: name
                 )
               )
             end
 
             if constant_name
-              typing.source_index.add_definition(constant: constant_name, definition: node)
-              location = node.location #: Parser::Source::Map & Parser::AST::_Variable
-              constr.check_deprecation_constant(constant_name, node, location.name)
+              typing.source_index.add_definition(constant: constant_name, definition: target || node, declaration: target && node)
+              constr.check_deprecation_constant(constant_name, node, name_location)
             end
 
-            value_type, constr = constr.synthesize(node.children.last, hint: constant_type)
+            _, constr = constr.add_typing(target, type: constant_type) if target
+
+            value_type, constr = constr.synthesize(node.value, hint: constant_type)
 
             result = check_relation(sub_type: value_type, super_type: constant_type)
             if result.failure?
@@ -1703,8 +1633,16 @@ module Steep
             end
           end
 
-        when :yield
+        when AST::Ruby::ShareableConstantNode
+          yield_self do
+            type, constr = synthesize(node.write, hint: hint)
+            constr.add_typing(node, type: type)
+          end
+
+        when AST::Ruby::YieldNode
           if method_context && (method_type = method_context.method_type)
+            arguments = call_arguments(node)
+
             if block_type = method_context.block_type
               if block_type.type.params
                 type = AST::Types::Proc.new(
@@ -1714,7 +1652,7 @@ module Steep
                 )
                 args = TypeInference::SendArgs.new(
                   node: node,
-                  arguments: node.children,
+                  arguments: arguments,
                   type: type
                 )
 
@@ -1731,7 +1669,7 @@ module Steep
                   typing.add_error(error)
                 end
               else
-                constr = type_check_untyped_args(node.children)
+                constr = type_check_untyped_args(arguments)
               end
 
               add_typing(node, type: block_type.type.return_type)
@@ -1739,15 +1677,19 @@ module Steep
               typing.add_error(Diagnostic::Ruby::UnexpectedYield.new(node: node))
               fallback_to_any node
             else
-              constr = type_check_untyped_args(node.children)
+              constr = type_check_untyped_args(arguments)
               add_typing(node, type: AST::Builtin.any_type)
             end
           else
             fallback_to_any node
           end
 
-        when :zsuper
+        when AST::Ruby::ForwardingSuperNode
           yield_self do
+            if node.block
+              next synthesize_sendish(node, hint: hint, tapp: nil)
+            end
+
             if method_context && method_context.method
               if method_context.super_method
                 types = method_context.super_method.method_types.map {|method_type|
@@ -1764,9 +1706,9 @@ module Steep
             end
           end
 
-        when :array
+        when AST::Ruby::ArrayNode
           yield_self do
-            if node.children.empty?
+            if node.elements.empty?
               if hint
                 array = AST::Builtin::Array.instance_type(AST::Builtin.any_type)
                 if check_relation(sub_type: array, super_type: hint).success?
@@ -1820,9 +1762,10 @@ module Steep
             end
           end
 
-        when :and
+        when AST::Ruby::AndNode
           yield_self do
-            left_node, right_node = node.children
+            left_node = node.left
+            right_node = node.right
 
             left_type, constr, left_context = synthesize(left_node, hint: hint, condition: true).to_ary
 
@@ -1876,9 +1819,10 @@ module Steep
             constr.update_type_env { env }.add_typing(node, type: type)
           end
 
-        when :or
+        when AST::Ruby::OrNode
           yield_self do
-            left_node, right_node = node.children
+            left_node = node.left
+            right_node = node.right
 
             if hint
               left_hint = union_type_unify(hint, AST::Builtin.nil_type, AST::Builtin.false_type)
@@ -1934,9 +1878,18 @@ module Steep
             constr.update_type_env { env }.add_typing(node, type: type)
           end
 
-        when :if
+        when AST::Ruby::IfNode, AST::Ruby::UnlessNode
           yield_self do
-            cond, true_clause, false_clause = node.children
+            cond = node.predicate
+
+            if node.is_a?(AST::Ruby::IfNode)
+              true_clause = node.statements
+              false_clause = node.subsequent
+              false_clause = false_clause.statements if false_clause.is_a?(AST::Ruby::ElseNode)
+            else
+              true_clause = node.else_clause&.statements
+              false_clause = node.statements
+            end
 
             _, constr = synthesize(cond, condition: true).to_ary
             interpreter = TypeInference::LogicTypeInterpreter.new(subtyping: checker, typing: constr.typing, config: builder_config)
@@ -1987,53 +1940,22 @@ module Steep
             end
 
             if truthy.unreachable
-              if true_clause
-                _, _, _, loc = deconstruct_if_node!(node)
-
-                if loc.respond_to?(:keyword)
-                  condition_loc = loc #: NodeHelper::condition_loc
-                  case condition_loc.keyword.source
-                  when "if", "elsif"
-                    location = condition_loc.begin || condition_loc.keyword
-                  when "unless"
-                    # `else` token always exists
-                    location = condition_loc.else || raise
-                  end
-                else
-                  location = true_clause.loc.expression
-                end
-
+              if true_clause && !empty_body?(true_clause)
                 typing.add_error(
                   Diagnostic::Ruby::UnreachableBranch.new(
                     node: true_clause,
-                    location: location || raise
+                    location: branch_location(node, true)
                   )
                 )
               end
             end
 
             if falsy.unreachable
-              if false_clause
-                _, _, _, loc = deconstruct_if_node!(node)
-
-                if loc.respond_to?(:keyword)
-                  condition_loc = loc #: NodeHelper::condition_loc
-
-                  case condition_loc.keyword.source
-                  when "if", "elsif"
-                    # `else` token always exists
-                    location = condition_loc.else || raise
-                  when "unless"
-                    location = condition_loc.begin || condition_loc.keyword
-                  end
-                else
-                  location = false_clause.loc.expression
-                end
-
+              if false_clause && !empty_body?(false_clause)
                 typing.add_error(
                   Diagnostic::Ruby::UnreachableBranch.new(
                     node: false_clause,
-                    location: location || raise
+                    location: branch_location(node, false)
                   )
                 )
               end
@@ -2043,33 +1965,26 @@ module Steep
             add_typing(node, type: node_type, constr: constr)
           end
 
-        when :case
+        when AST::Ruby::CaseNode
           yield_self do
-            # @type var node: Parser::AST::Node & Parser::AST::_CaseNode
-
-            cond, *whens, els = node.children
-
             constr = self #: TypeConstruction
             interpreter = TypeInference::LogicTypeInterpreter.new(subtyping: checker, typing: typing, config: builder_config)
 
-            if cond
+            if node.predicate
               types, envs = TypeInference::CaseWhen.type_check(constr, node, interpreter, hint: hint, condition: condition)
             else
               branch_results = [] #: Array[Pair]
 
               condition_constr = constr
 
-              whens.each do |when_clause|
+              node.conditions.each do |when_clause|
                 when_clause_constr = condition_constr
                 body_envs = [] #: Array[TypeInference::TypeEnv]
-
-                # @type var tests: Array[Parser::AST::Node]
-                # @type var body: Parser::AST::Node?
-                *tests, body = when_clause.children
+                body = when_clause.statements
 
                 branch_reachable = false
 
-                tests.each do |test|
+                when_clause.conditions.each do |test|
                   _, condition_constr = condition_constr.synthesize(test, condition: true)
                   truthy, falsy = interpreter.eval(env: condition_constr.context.type_env, node: test)
                   truthy_env = truthy.env
@@ -2082,15 +1997,11 @@ module Steep
                 end
 
                 branch_result =
-                  if body
-                    when_clause_constr
-                      .update_type_env {|env| env.join(*body_envs) }
-                      .for_branch(body)
-                      .tap {|constr| typing.cursor_context.set_node_context(body, constr.context) }
-                      .synthesize(body, hint: hint)
-                  else
-                    Pair.new(type: AST::Builtin.nil_type, constr: when_clause_constr)
-                  end
+                  when_clause_constr
+                    .update_type_env {|env| env.join(*body_envs) }
+                    .for_branch(body)
+                    .tap {|constr| typing.cursor_context.set_node_context(body, constr.context) }
+                    .synthesize(body, hint: hint)
 
                 branch_results << branch_result
 
@@ -2100,15 +2011,15 @@ module Steep
                       Diagnostic::Ruby::UnreachableValueBranch.new(
                         node: when_clause,
                         type: branch_result.type,
-                        location: when_clause.location.keyword || raise
+                        location: when_clause.location.when_keyword
                       )
                     )
                   end
                 end
               end
 
-              if els
-                branch_results << condition_constr.synthesize(els, hint: hint)
+              if else_clause = node.else_clause
+                branch_results << condition_constr.synthesize(else_clause, hint: hint)
               else
                 branch_results << Pair.new(type: AST::Builtin.nil_type, constr: condition_constr)
               end
@@ -2128,134 +2039,32 @@ module Steep
             add_typing(node, type: union_type_unify(*types), constr: constr)
           end
 
-        when :rescue
+        when AST::Ruby::RescueModifierNode
           yield_self do
-            body, *resbodies, else_node = node.children
-            body_pair = synthesize(body, hint: hint) if body
+            body = node.expression
+            rescue_body = node.rescue_expression
 
-            # @type var body_constr: TypeConstruction
-            body_constr = if body_pair
-                            update_type_env do |env|
-                              env.join(env, body_pair.context.type_env)
-                            end
-                          else
-                            self
-                          end
+            body_pair = synthesize(body, hint: hint)
+            rescue_constr = update_type_env {|env| env.join(env, body_pair.context.type_env) }
+            rescue_constr.typing.cursor_context.set_node_context(rescue_body, rescue_constr.context)
+            rescue_pair = rescue_constr.synthesize(rescue_body, hint: hint)
 
-            resbody_pairs = resbodies.map do |resbody|
-              # @type var exn_classes: Parser::AST::Node
-              # @type var assignment: Parser::AST::Node?
-              # @type var body: Parser::AST::Node?
-              exn_classes, assignment, body = resbody.children
-
-              if exn_classes
-                case exn_classes.type
-                when :array
-                  exn_types = exn_classes.children.map {|child| synthesize(child).type }
-                else
-                  Steep.logger.error "Unexpected exception list: #{exn_classes.type}"
-                end
-              end
-
-              if assignment
-                case assignment.type
-                when :lvasgn
-                  var_name = assignment.children[0]
-                else
-                  Steep.logger.error "Unexpected rescue variable assignment: #{assignment.type}"
-                end
-              end
-
-              resbody_construction = body_constr.for_branch(resbody).update_type_env do |env|
-                assignments = {} #: Hash[Symbol, AST::Types::t]
-
-                case
-                when exn_classes && var_name && exn_types
-                  instance_types = exn_types.map do |type|
-                    type = expand_alias(type)
-                    case
-                    when type.is_a?(AST::Types::Name::Singleton)
-                      to_instance_type(type)
-                    else
-                      AST::Builtin.any_type
-                    end
-                  end
-
-                  assignments[var_name] = AST::Types::Union.build(types: instance_types)
-                when var_name
-                  assignments[var_name] = AST::Builtin.any_type
-                end
-
-                env.assign_local_variables(assignments)
-              end
-
-              if body
-                resbody_construction.typing.cursor_context.set_node_context(body, resbody_construction.context)
-                resbody_construction.synthesize(body, hint: hint)
-              else
-                Pair.new(constr: body_constr, type: AST::Builtin.nil_type)
-              end
-            end
-
-            resbody_pairs.select! do |pair|
-              no_subtyping?(sub_type: pair.type, super_type: AST::Types::Bot.instance)
-            end
-
-            resbody_types = resbody_pairs.map(&:type)
-            resbody_envs = resbody_pairs.map {|pair| pair.context.type_env }
-
-            else_constr = body_pair&.constr || self
-
-            if else_node
-              else_type, else_constr = else_constr.for_branch(else_node).synthesize(else_node, hint: hint)
-              else_constr
-                .update_type_env {|env| env.join(*resbody_envs, env) }
-                .add_typing(node, type: union_type(else_type, *resbody_types))
+            if rescue_pair.type.is_a?(AST::Types::Bot)
+              body_pair.constr.add_typing(node, type: body_pair.type)
             else
-              if resbody_types.empty?
-                constr = body_pair ? body_pair.constr : self
-                constr.add_typing(node, type: body_pair&.type || AST::Builtin.nil_type)
-              else
-                update_type_env {|env| env.join(*resbody_envs, else_constr.context.type_env) }
-                  .add_typing(node, type: union_type(*[body_pair&.type, *resbody_types].compact))
-              end
+              update_type_env {|env| env.join(rescue_pair.context.type_env, body_pair.context.type_env) }
+                .add_typing(node, type: union_type(body_pair.type, rescue_pair.type))
             end
           end
 
-        when :resbody
-          yield_self do
-            klasses, asgn, body = node.children
-            synthesize(klasses) if klasses
-            synthesize(asgn) if asgn
-            if body
-              body_type = synthesize(body, hint: hint).type
-              add_typing(node, type: body_type)
-            else
-              add_typing(node, type: AST::Builtin.nil_type)
-            end
-          end
-
-        when :ensure
-          yield_self do
-            body, ensure_body = node.children
-            body_type = synthesize(body).type if body
-            if ensure_body
-              ensure_constr = for_branch(node)
-              ensure_constr.synthesize(ensure_body)
-            end
-            if body_type
-              add_typing(node, type: body_type)
-            else
-              add_typing(node, type: AST::Builtin.nil_type)
-            end
-          end
-
-        when :masgn
+        when AST::Ruby::MultiWriteNode
           type_masgn(node)
 
-        when :for
+        when AST::Ruby::ForNode
           yield_self do
-            asgn, collection, body = node.children
+            index = node.index
+            collection = node.collection
+            body = node.statements
 
             collection_type, constr, collection_context = synthesize(collection).to_ary
             collection_type = expand_self(collection_type)
@@ -2284,28 +2093,25 @@ module Steep
                 end
               end
             end
-            var_name = asgn.children[0] #: Symbol
 
             # `break` in the body jumps from the loop, and the value of `next` is ignored
             loop_break_context = TypeInference::Context::BreakContext.new(break_type: nil, break_hint: hint, next_type: nil)
 
             if var_type
-              if body
-                body_constr = constr.update_type_env do |type_env|
-                  type_env = type_env.assign_local_variables({ var_name => var_type })
-                  pins = type_env.pin_local_variables(nil)
-                  type_env.merge(local_variable_types: pins)
+              body_constr = constr.update_type_env do |type_env|
+                if index.is_a?(AST::Ruby::LocalVariableTargetNode)
+                  type_env = type_env.assign_local_variables({ index.name => var_type })
                 end
-                body_constr = body_constr.update_context {|context| context.with(break_context: loop_break_context) }
+                pins = type_env.pin_local_variables(nil)
+                type_env.merge(local_variable_types: pins)
+              end
+              body_constr = body_constr.update_context {|context| context.with(break_context: loop_break_context) }
 
-                typing.cursor_context.set_body_context(node, body_constr.context)
-                _, _, body_context = body_constr.synthesize(body).to_ary
+              typing.cursor_context.set_body_context(node, body_constr.context)
+              _, _, body_context = body_constr.synthesize(body).to_ary
 
-                constr = constr.update_type_env do |env|
-                  env.join(collection_context.type_env, body_context.type_env)
-                end
-              else
-                constr = self
+              constr = constr.update_type_env do |env|
+                env.join(collection_context.type_env, body_context.type_env)
               end
 
               add_typing(node, type: loop_type(collection_type, body), constr: constr)
@@ -2325,30 +2131,42 @@ module Steep
               end
             end
           end
-        when :while, :until
+        when AST::Ruby::WhileNode, AST::Ruby::UntilNode
           yield_self do
-            cond, body = node.children
+            cond = node.predicate
+            body = node.statements
+
+            if node.begin_modifier?
+              # The body is evaluated before the condition
+              _, cond_constr, = synthesize(cond)
+
+              for_loop =
+                cond_constr
+                  .update_type_env {|env| env.merge(local_variable_types: env.pin_local_variables(nil)) }
+                  .for_branch(body, break_context: TypeInference::Context::BreakContext.new(break_type: nil, break_hint: hint, next_type: nil))
+
+              typing.cursor_context.set_node_context(body, for_loop.context)
+              _, _, body_context = for_loop.synthesize(body)
+
+              constr = cond_constr.update_type_env {|env| env.join(env, body_context.type_env) }
+
+              next add_typing(node, type: loop_type(AST::Builtin.nil_type, body), constr: constr)
+            end
+
             _, constr = synthesize(cond, condition: true).to_ary
 
             interpreter = TypeInference::LogicTypeInterpreter.new(subtyping: checker, typing: typing, config: builder_config)
             truthy, falsy = interpreter.eval(env: constr.context.type_env, node: cond)
-            truthy_env = truthy.env
-            falsy_env = falsy.env
 
-            case node.type
-            when :while
-              body_env, exit_env = truthy_env, falsy_env
-            when :until
-              exit_env, body_env = truthy_env, falsy_env
+            if node.is_a?(AST::Ruby::WhileNode)
+              body_env, exit_env = truthy.env, falsy.env
             else
-              raise
+              exit_env, body_env = truthy.env, falsy.env
             end
 
-            body_env or raise
-            exit_env or raise
-
-
-            if body
+            if empty_body?(body)
+              constr = constr.update_type_env { exit_env }
+            else
               pins = body_env.pin_local_variables(nil)
               body_env = body_env.merge(local_variable_types: pins)
 
@@ -2360,38 +2178,14 @@ module Steep
                   .synthesize(body).to_ary
 
               constr = constr.update_type_env {|env| env.join(exit_env, body_constr.context.type_env) }
-            else
-              constr = constr.update_type_env { exit_env }
             end
 
             add_typing(node, type: loop_type(AST::Builtin.nil_type, body), constr: constr)
           end
 
-        when :while_post, :until_post
-          yield_self do
-            cond, body = node.children
-
-            _, cond_constr, = synthesize(cond)
-
-            if body
-              for_loop =
-                cond_constr
-                  .update_type_env {|env| env.merge(local_variable_types: env.pin_local_variables(nil)) }
-                  .for_branch(body, break_context: TypeInference::Context::BreakContext.new(break_type: nil, break_hint: hint, next_type: nil))
-
-              typing.cursor_context.set_node_context(body, for_loop.context)
-              _, _, body_context = for_loop.synthesize(body)
-
-              constr = cond_constr.update_type_env {|env| env.join(env, body_context.type_env) }
-
-              add_typing(node, type: loop_type(AST::Builtin.nil_type, body), constr: constr)
-            else
-              add_typing(node, type: AST::Builtin.nil_type, constr: cond_constr)
-            end
-          end
-
-        when :irange, :erange
-          begin_node, end_node = node.children
+        when AST::Ruby::RangeNode
+          begin_node = node.left
+          end_node = node.right
 
           constr = self
           begin_type, constr = if begin_node
@@ -2408,78 +2202,64 @@ module Steep
           type = AST::Builtin::Range.instance_type(union_type(begin_type, end_type))
           add_typing(node, type: type, constr: constr)
 
-        when :regexp
-          each_child_node(node) do |child|
+        when AST::Ruby::RegularExpressionNode, AST::Ruby::InterpolatedRegularExpressionNode
+          node.each_child_node do |child|
             synthesize(child)
           end
 
           add_typing(node, type: AST::Builtin::Regexp.instance_type)
 
-        when :regopt
-          # ignore
-          add_typing(node, type: AST::Builtin.any_type)
-
-        when :nth_ref
+        when AST::Ruby::NumberedReferenceReadNode
           add_typing(node, type: union_type(AST::Builtin::String.instance_type, AST::Builtin.nil_type))
 
-        when :back_ref
-          synthesize(node.updated(:gvar), hint: hint)
+        when AST::Ruby::LocalVariableOrWriteNode, AST::Ruby::LocalVariableAndWriteNode
+          type, constr = synthesize(node.value, hint: hint)
+          constr.lvasgn(node, type)
 
-        when :or_asgn, :and_asgn
+        when AST::Ruby::InstanceVariableOrWriteNode, AST::Ruby::InstanceVariableAndWriteNode
+          type, constr = synthesize(node.value, hint: hint)
+          constr.ivasgn(node, type)
+
+        when AST::Ruby::GlobalVariableOrWriteNode, AST::Ruby::GlobalVariableAndWriteNode
+          type, constr = synthesize(node.value, hint: hint)
+          constr.gvasgn(node, type)
+
+        when AST::Ruby::CallOrWriteNode, AST::Ruby::CallAndWriteNode, AST::Ruby::IndexOrWriteNode, AST::Ruby::IndexAndWriteNode
           yield_self do
-            asgn, rhs = node.children
-
-            case asgn.type
-            when :lvasgn
-              type, constr = synthesize(rhs, hint: hint)
-              constr.lvasgn(asgn, type)
-            when :ivasgn
-              type, constr = synthesize(rhs, hint: hint)
-              constr.ivasgn(asgn, type)
-            when :gvasgn
-              type, constr = synthesize(rhs, hint: hint)
-              constr.gvasgn(asgn, type)
-            when :send
-              children = asgn.children.dup
-              children[1] = :"#{children[1]}="
-              send_arg_nodes = [*children, rhs]
-              rhs_ = node.updated(:send, send_arg_nodes)
-              node_type = case node.type
-                          when :or_asgn
-                            :or
-                          when :and_asgn
-                            :and
-                          end
-              node_ = node.updated(node_type, [asgn, rhs_])
-
-              synthesize(node_, hint: hint)
+            if new_node = expand_logical_write_node(node)
+              type, constr = synthesize(new_node, hint: hint)
+              constr.add_typing(node, type: type)
             else
-              Steep.logger.error { "#{node.type} with #{asgn.type} lhs is not supported"}
+              Steep.logger.error { "#{node.type} with `&.` is not supported"}
               fallback_to_any(node)
             end
           end
 
-        when :defined?
+        when AST::Ruby::ClassVariableOrWriteNode, AST::Ruby::ClassVariableAndWriteNode,
+          AST::Ruby::ConstantOrWriteNode, AST::Ruby::ConstantAndWriteNode,
+          AST::Ruby::ConstantPathOrWriteNode, AST::Ruby::ConstantPathAndWriteNode
+          Steep.logger.error { "#{node.type} is not supported"}
+          fallback_to_any(node)
+
+        when AST::Ruby::DefinedNode
           type_any_rec(node, only_children: true)
           add_typing(node, type: AST::Builtin.optional(AST::Builtin::String.instance_type))
 
-        when :gvasgn
+        when AST::Ruby::GlobalVariableWriteNode
           yield_self do
-            name, rhs = node.children
-            lhs_type = context.type_env[name]
-            rhs_type, constr = synthesize(rhs, hint: lhs_type).to_ary
+            lhs_type = context.type_env[node.name]
+            rhs_type, constr = synthesize(node.value, hint: lhs_type).to_ary
 
-            location = node.location #: Parser::Source::Map & Parser::AST::_Variable
-            constr.check_deprecation_global(name, node, location.name)
+            constr.check_deprecation_global(node.name, node, node.location.name)
 
             type, constr = constr.gvasgn(node, rhs_type)
 
             constr.add_typing(node, type: type)
           end
 
-        when :gvar
+        when AST::Ruby::GlobalVariableReadNode, AST::Ruby::BackReferenceReadNode
           yield_self do
-            name = node.children.first
+            name = node.name
 
             check_deprecation_global(name, node, node.location.expression)
 
@@ -2492,19 +2272,18 @@ module Steep
             end
           end
 
-        when :block_pass
+        when AST::Ruby::BlockArgumentNode
           yield_self do
-            value_node = node.children[0]
+            value_node = node.expression
 
             constr = self #: TypeConstruction
 
             if value_node
               type, constr = synthesize(value_node, hint: hint)
 
-              if hint.is_a?(AST::Types::Proc) && value_node.type == :send && value_node.children[1] == :method && AST::Builtin::Method.instance_type?(type)
-                receiver_node = value_node.children[0] #: Parser::AST::Node?
+              if hint.is_a?(AST::Types::Proc) && value_node.is_a?(AST::Ruby::CallNode) && AST::Builtin::Method.instance_type?(type) && (method_name = method_object_name(value_node))
+                receiver_node = value_node.receiver
                 receiver_type = receiver_node ? typing.type_of(node: receiver_node) : self_type
-                method_name = value_node.children[2].children[0] #: Symbol
                 if method = calculate_interface(receiver_type, private: true)&.methods&.[](method_name)
                   if method_type = method.method_types.find {|method_type| method_type.accept_one_arg? }
                     if method_type.type_params.empty?
@@ -2516,7 +2295,7 @@ module Steep
                     end
                   end
                 end
-              elsif hint.is_a?(AST::Types::Proc) && value_node.type == :sym
+              elsif hint.is_a?(AST::Types::Proc) && value_node.is_a?(AST::Ruby::SymbolNode)
                 if hint.one_arg?
                   if hint.type.params
                     # Assumes Symbol#to_proc implementation
@@ -2525,7 +2304,7 @@ module Steep
                     when AST::Types::Any
                       type = AST::Types::Any.instance
                     else
-                      if method = calculate_interface(param_type, private: true)&.methods&.[](value_node.children[0])
+                      if method = calculate_interface(param_type, private: true)&.methods&.[](value_node.unescaped.to_sym)
                         return_types = method.method_types.filter_map do |method_type|
                           if method_type.type.params.nil? || method_type.type.params.optional?
                             method_type.type.return_type
@@ -2583,19 +2362,10 @@ module Steep
             add_typing node, type: type
           end
 
-        when :blockarg
-          yield_self do
-            each_child_node node do |child|
-              synthesize(child)
-            end
+        when AST::Ruby::ClassVariableWriteNode
+          name = node.name
 
-            add_typing node, type: AST::Builtin.any_type
-          end
-
-        when :cvasgn
-          name, rhs = node.children
-
-          type, constr = synthesize(rhs, hint: hint)
+          type, constr = synthesize(node.value, hint: hint)
 
           var_type =
             if class_vars = module_context.class_variables
@@ -2623,8 +2393,8 @@ module Steep
             fallback_to_any(node)
           end
 
-        when :cvar
-          name = node.children[0] #: Symbol
+        when AST::Ruby::ClassVariableReadNode
+          name = node.name
           var_type =
             if cvs = module_context.class_variables
               if ty = cvs[name]
@@ -2638,10 +2408,10 @@ module Steep
             fallback_to_any node
           end
 
-        when :alias
+        when AST::Ruby::AliasMethodNode, AST::Ruby::AliasGlobalVariableNode
           add_typing node, type: AST::Builtin.nil_type
 
-        when :splat
+        when AST::Ruby::SplatNode
           yield_self do
             typing.add_error(
               Diagnostic::Ruby::UnsupportedSyntax.new(
@@ -2650,26 +2420,15 @@ module Steep
               )
             )
 
-            each_child_node node do |child|
-              synthesize(child)
-            end
+            synthesize_children(node)
 
             add_typing node, type: AST::Builtin.any_type
           end
 
-        when :args
-          constr = self #: TypeConstruction
-
-          each_child_node(node) do |child|
-            _, constr = constr.synthesize(child)
-          end
-
-          add_typing node, type: AST::Builtin.any_type, constr: constr
-
-        when :assertion
+        when AST::Ruby::TypeAssertionNode
           yield_self do
-            # @type var as_type: AST::Node::TypeAssertion
-            asserted_node, as_type = node.children
+            asserted_node = node.expression
+            as_type = node.assertion
 
             type = as_type.type(module_context.nesting, checker, [])
 
@@ -2707,12 +2466,9 @@ module Steep
             end
           end
 
-        when :tapp
+        when AST::Ruby::TypeApplicationNode
           yield_self do
-            # @type var tapp: AST::Node::TypeApplication
-            sendish, tapp = node.children
-
-            if (array = tapp.types(module_context.nesting, checker, [])).is_a?(Enumerator)
+            if (array = node.application.types(module_context.nesting, checker, [])).is_a?(Enumerator)
               array.each do |error|
                 typing.add_error(
                   Diagnostic::Ruby::RBSError.new(
@@ -2724,15 +2480,15 @@ module Steep
               end
             end
 
-            type, constr = synthesize_sendish(sendish, hint: hint, tapp: tapp)
+            type, constr = synthesize_sendish(node.call, hint: hint, tapp: node)
 
             constr.add_typing(node, type: type)
           end
 
-        when :block, :numblock, :itblock, :send, :csend
+        when AST::Ruby::CallNode, AST::Ruby::LambdaNode
           synthesize_sendish(node, hint: hint, tapp: nil)
 
-        when :forwarded_args, :forward_arg
+        when AST::Ruby::ForwardingArgumentsNode, AST::Ruby::ForwardingParameterNode
           add_typing(node, type: AST::Builtin.any_type)
 
         else
@@ -2771,77 +2527,335 @@ module Steep
     end
 
     def synthesize_sendish(node, hint:, tapp:)
-      case node.type
-      when :send
-        type_send(node, send_node: node, block_params: nil, block_body: nil, tapp: tapp, hint: hint)
-      when :csend
-        yield_self do
-          send_type, constr =
-            type_send(node, send_node: node, block_params: nil, block_body: nil, unwrap: true, tapp: tapp, hint: hint).to_ary
+      if node.is_a?(AST::Ruby::LambdaNode)
+        return type_lambda(node, block: node, type_hint: hint)
+      end
 
-          constr.add_typing(node, type: union_type(send_type, AST::Builtin.nil_type))
-        end
-      when :block
-        yield_self do
-          send_node, params, body = node.children
-          if send_node.type == :lambda
-            # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-            type_lambda(node, params_node: params, body_node: body, type_hint: hint)
-          else
-            type_send(node, send_node: send_node, block_params: params, block_body: body, unwrap: send_node.type == :csend, tapp: tapp, hint: hint)
-          end
-        end
-      when :numblock
-        yield_self do
-          send_node, max_num, body = node.children
+      block = literal_block(node)
+      safe_navigation = node.is_a?(AST::Ruby::CallNode) && node.safe_navigation?
 
-          if max_num == 1
-            arg_nodes = [Parser::AST::Node.new(:procarg0, [:_1])]
-          else
-            arg_nodes = max_num.times.map {|i| Parser::AST::Node.new(:arg, [:"_#{i+1}"]) }
-          end
+      pair = type_send(node, block: block, unwrap: safe_navigation, tapp: tapp, hint: hint)
 
-          params = Parser::AST::Node.new(:args, arg_nodes)
+      if safe_navigation && !block
+        send_type, constr = pair.to_ary
 
-          if send_node.type == :lambda
-            # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-            type_lambda(node, params_node: params, body_node: body, type_hint: hint)
-          else
-            type_send(node, send_node: send_node, block_params: params, block_body: body, unwrap: send_node.type == :csend, tapp: tapp, hint: hint)
-          end
-        end
-      when :itblock
-        yield_self do
-          send_node, _name, body = node.children
-
-          arg_nodes = [Parser::AST::Node.new(:procarg0, [:it])]
-          params = Parser::AST::Node.new(:args, arg_nodes)
-
-          if send_node.type == :lambda
-            # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-            type_lambda(node, params_node: params, body_node: body, type_hint: hint)
-          else
-            type_send(node, send_node: send_node, block_params: params, block_body: body, unwrap: send_node.type == :csend, tapp: tapp, hint: hint)
-          end
-        end
+        constr.add_typing(node, type: union_type(send_type, AST::Builtin.nil_type))
       else
-        raise "Unexpected node is given to `#synthesize_sendish` (#{node.type}, #{node.location.first_line})"
+        pair
       end
     end
 
-    def masgn_lhs?(lhs)
-      lhs.children.all? do |a|
-        asgn_type = if a.type == :splat
-                      a.children[0]&.type
-                    else
-                      a.type
-                    end
-        asgn_type.nil? || asgn_type == :lvasgn || asgn_type == :ivasgn || asgn_type == :gvasgn
+    # Type checks `begin` ... `end`, or the body of a definition or a block that has `rescue` or `ensure` clauses
+    def type_begin(node, hint:, condition:)
+      if ensure_clause = node.ensure_clause
+        type, _ = type_rescue(node, hint: nil, condition: false)
+        for_branch(ensure_clause).synthesize(ensure_clause)
+        add_typing(node, type: type)
+      else
+        type, constr = type_rescue(node, hint: hint, condition: condition)
+        constr.add_typing(node, type: type)
+      end
+    end
+
+    # Type checks the statements of `BeginNode` with `rescue` and `else` clauses, without `ensure` clause
+    def type_rescue(node, hint:, condition:)
+      unless node.rescue_clause
+        return synthesize(node.statements, hint: hint, condition: condition)
+      end
+
+      body_pair = synthesize(node.statements, hint: hint)
+      body_constr = update_type_env {|env| env.join(env, body_pair.context.type_env) }
+
+      resbody_pairs = each_rescue_clause(node).map do |clause|
+        exn_types = clause.exceptions.map {|exception| synthesize(exception).type }
+
+        case reference = clause.reference
+        when AST::Ruby::LocalVariableTargetNode
+          var_name = reference.name
+        when AST::Ruby::Node
+          Steep.logger.error "Unexpected rescue variable assignment: #{reference.type}"
+        end
+
+        resbody_constr = body_constr.for_branch(clause).update_type_env do |env|
+          assignments = {} #: Hash[Symbol, AST::Types::t]
+
+          if var_name
+            if exn_types.empty?
+              assignments[var_name] = AST::Builtin.any_type
+            else
+              instance_types = exn_types.map do |type|
+                type = expand_alias(type)
+                case
+                when type.is_a?(AST::Types::Name::Singleton)
+                  to_instance_type(type)
+                else
+                  AST::Builtin.any_type
+                end
+              end
+
+              assignments[var_name] = AST::Types::Union.build(types: instance_types)
+            end
+          end
+
+          env.assign_local_variables(assignments)
+        end
+
+        resbody_constr.typing.cursor_context.set_node_context(clause.statements, resbody_constr.context)
+        resbody_constr.synthesize(clause.statements, hint: hint)
+      end
+
+      resbody_pairs.select! do |pair|
+        no_subtyping?(sub_type: pair.type, super_type: AST::Types::Bot.instance)
+      end
+
+      resbody_types = resbody_pairs.map(&:type)
+      resbody_envs = resbody_pairs.map {|pair| pair.context.type_env }
+
+      if else_clause = node.else_clause
+        else_type, else_constr = body_pair.constr.for_branch(else_clause).synthesize(else_clause, hint: hint)
+        Pair.new(
+          type: union_type(else_type, *resbody_types),
+          constr: else_constr.update_type_env {|env| env.join(*resbody_envs, env) }
+        )
+      else
+        if resbody_types.empty?
+          body_pair
+        else
+          Pair.new(
+            type: union_type(body_pair.type, *resbody_types),
+            constr: update_type_env {|env| env.join(*resbody_envs, body_pair.context.type_env) }
+          )
+        end
+      end
+    end
+
+    # Returns the location to report that the branch of `if` or `unless` is unreachable
+    def branch_location(node, condition)
+      if node.is_a?(AST::Ruby::IfNode)
+        case
+        when !(if_keyword = node.location.if_keyword)
+          # Ternary operator
+          clause = condition ? node.statements : node.subsequent
+          clause = clause.statements if clause.is_a?(AST::Ruby::ElseNode)
+          (clause || node).location.expression
+        when condition
+          node.location.then_keyword || if_keyword
+        else
+          else_location(node.subsequent) || if_keyword
+        end
+      else
+        if condition
+          else_location(node.else_clause) || node.location.unless_keyword
+        else
+          node.location.then_keyword || node.location.unless_keyword
+        end
+      end
+    end
+
+    def else_location(clause)
+      case clause
+      when AST::Ruby::ElseNode
+        clause.location.else_keyword
+      when AST::Ruby::IfNode
+        clause.location.if_keyword
+      end
+    end
+
+    # Returns the assignment that an operator assignment is equivalent to: `a = a + b` for `a += b`
+    #
+    # Returns `nil` if the operator assignment is not supported.
+    #
+    def expand_operator_write_node(node)
+      case node
+      when AST::Ruby::LocalVariableOperatorWriteNode
+        location = AST::Ruby::Node::Location.new(expression: node.location.name)
+        read_node = AST::Ruby::LocalVariableReadNode.new(name: node.name, location: location)
+        AST::Ruby::LocalVariableWriteNode.new(
+          name: node.name,
+          value: operator_call_node(node, read_node),
+          location: AST::Ruby::LocalVariableWriteNode::Location.new(
+            expression: node.location.expression,
+            name: node.location.name,
+            operator: node.location.binary_operator
+          )
+        )
+      when AST::Ruby::InstanceVariableOperatorWriteNode
+        location = AST::Ruby::Node::Location.new(expression: node.location.name)
+        read_node = AST::Ruby::InstanceVariableReadNode.new(name: node.name, location: location)
+        AST::Ruby::InstanceVariableWriteNode.new(
+          name: node.name,
+          value: operator_call_node(node, read_node),
+          location: AST::Ruby::InstanceVariableWriteNode::Location.new(
+            expression: node.location.expression,
+            name: node.location.name,
+            operator: node.location.binary_operator
+          )
+        )
+      when AST::Ruby::ClassVariableOperatorWriteNode
+        location = AST::Ruby::Node::Location.new(expression: node.location.name)
+        read_node = AST::Ruby::ClassVariableReadNode.new(name: node.name, location: location)
+        AST::Ruby::ClassVariableWriteNode.new(
+          name: node.name,
+          value: operator_call_node(node, read_node),
+          location: AST::Ruby::ClassVariableWriteNode::Location.new(
+            expression: node.location.expression,
+            name: node.location.name,
+            operator: node.location.binary_operator
+          )
+        )
+      when AST::Ruby::GlobalVariableOperatorWriteNode
+        location = AST::Ruby::Node::Location.new(expression: node.location.name)
+        read_node = AST::Ruby::GlobalVariableReadNode.new(name: node.name, location: location)
+        AST::Ruby::GlobalVariableWriteNode.new(
+          name: node.name,
+          value: operator_call_node(node, read_node),
+          location: AST::Ruby::GlobalVariableWriteNode::Location.new(
+            expression: node.location.expression,
+            name: node.location.name,
+            operator: node.location.binary_operator
+          )
+        )
+      else
+        unless node.safe_navigation?
+          read_node = read_call_node(node)
+          write_call_node(node, read_node, operator_call_node(node, read_node), node.location.binary_operator)
+        end
+      end
+    end
+
+    # Returns `a.b || a.b = c` for `a.b ||= c`, and `a.b && a.b = c` for `a.b &&= c`
+    #
+    # Returns `nil` if the assignment is not supported.
+    #
+    def expand_logical_write_node(node)
+      return if node.safe_navigation?
+
+      operator = node.location.operator
+      read_node = read_call_node(node)
+      write_node = write_call_node(node, read_node, node.value, operator)
+
+      case node
+      when AST::Ruby::CallOrWriteNode, AST::Ruby::IndexOrWriteNode
+        AST::Ruby::OrNode.new(
+          left: read_node,
+          right: write_node,
+          location: AST::Ruby::OrNode::Location.new(expression: node.location.expression, operator: operator)
+        )
+      else
+        AST::Ruby::AndNode.new(
+          left: read_node,
+          right: write_node,
+          location: AST::Ruby::AndNode::Location.new(expression: node.location.expression, operator: operator)
+        )
+      end
+    end
+
+    # Returns the call of the binary operator of an operator assignment: `a + b` for `a += b`
+    def operator_call_node(node, receiver)
+      arguments = AST::Ruby::ArgumentsNode.new(
+        arguments: [node.value],
+        location: AST::Ruby::Node::Location.new(expression: node.value.location.expression)
+      )
+
+      AST::Ruby::CallNode.new(
+        receiver: receiver,
+        name: node.binary_operator,
+        arguments: arguments,
+        block: nil,
+        location: AST::Ruby::CallNode::Location.new(
+          expression: node.location.expression,
+          call_operator: nil,
+          message: node.location.binary_operator,
+          opening: nil,
+          closing: nil,
+          equal: nil
+        )
+      )
+    end
+
+    # Returns the call that reads the value for an assignment with an operator: `a.b` for `a.b += c`, and `a[b]` for `a[b] += c`
+    def read_call_node(node)
+      receiver = node.receiver
+      start_pos = (receiver || node).location.expression.start_pos
+
+      case node
+      when AST::Ruby::CallOperatorWriteNode, AST::Ruby::CallOrWriteNode, AST::Ruby::CallAndWriteNode
+        location = node.location
+        message = location.message
+        end_pos = message ? message.end_pos : location.expression.end_pos
+
+        AST::Ruby::CallNode.new(
+          receiver: receiver,
+          name: node.read_name,
+          arguments: nil,
+          block: nil,
+          flags: node.flags,
+          location: AST::Ruby::CallNode::Location.new(
+            expression: RBS::Location.new(location.expression.buffer, start_pos, end_pos),
+            call_operator: location.call_operator,
+            message: message,
+            opening: nil,
+            closing: nil,
+            equal: nil
+          )
+        )
+      else
+        location = node.location
+
+        AST::Ruby::CallNode.new(
+          receiver: receiver,
+          name: :[],
+          arguments: node.arguments,
+          block: node.block,
+          flags: node.flags,
+          location: AST::Ruby::CallNode::Location.new(
+            expression: RBS::Location.new(location.expression.buffer, start_pos, location.closing.end_pos),
+            call_operator: location.call_operator,
+            message: RBS::Location.new(location.expression.buffer, location.opening.start_pos, location.closing.end_pos),
+            opening: location.opening,
+            closing: location.closing,
+            equal: nil
+          )
+        )
+      end
+    end
+
+    # Returns the call that writes the value for an assignment with an operator: `a.b = c` for `a.b`, and `a[b] = c` for `a[b]`
+    def write_call_node(node, read_node, value, operator)
+      arguments_node = read_node.arguments
+      arguments = arguments_node&.arguments || []
+
+      AST::Ruby::CallNode.new(
+        receiver: read_node.receiver,
+        name: :"#{read_node.name}=",
+        arguments: AST::Ruby::ArgumentsNode.new(
+          arguments: [*arguments, value],
+          flags: arguments_node&.flags || 0,
+          location: AST::Ruby::Node::Location.new(expression: node.location.expression)
+        ),
+        block: read_node.block,
+        flags: read_node.flags,
+        location: AST::Ruby::CallNode::Location.new(
+          expression: node.location.expression,
+          call_operator: read_node.location.call_operator,
+          message: read_node.location.message,
+          opening: read_node.location.opening,
+          closing: read_node.location.closing,
+          equal: operator
+        )
+      )
+    end
+
+    # Returns the name of the method if the node is a call of `#method`, like `method(:foo)`
+    def method_object_name(node)
+      if node.name == :method
+        argument = node.arguments&.arguments&.first
+        argument.unescaped.to_sym if argument.is_a?(AST::Ruby::SymbolNode)
       end
     end
 
     def lvasgn(node, type)
-      name = node.children[0]
+      name = node.name
 
       if SPECIAL_LVAR_NAMES.include?(name)
         add_typing(node, type: AST::Builtin.any_type)
@@ -2867,7 +2881,7 @@ module Steep
     end
 
     def ivasgn(node, rhs_type)
-      name = node.children[0]
+      name = node.name
 
       lhs_type = context.type_env[name]
 
@@ -2885,7 +2899,7 @@ module Steep
     end
 
     def gvasgn(node, rhs_type)
-      name = node.children[0]
+      name = node.name
 
       lhs_type = context.type_env[name]
 
@@ -2914,27 +2928,27 @@ module Steep
             type = AST::Builtin.optional(type)
           end
 
-          if node.type == :splat
-            asgn_node = node.children[0]
+          if node.is_a?(AST::Ruby::SplatNode)
+            asgn_node = node.expression
             next unless asgn_node
           else
             asgn_node = node
           end
 
-          case asgn_node.type
-          when :lvasgn
+          case asgn_node
+          when AST::Ruby::LocalVariableTargetNode
             _, constr = constr.lvasgn(asgn_node, type)
-          when :ivasgn
+          when AST::Ruby::InstanceVariableTargetNode
             _, constr = constr.ivasgn(asgn_node, type)
-          when :gvasgn
+          when AST::Ruby::GlobalVariableTargetNode
             _, constr = constr.gvasgn(asgn_node, type)
-          when :mlhs
+          when AST::Ruby::MultiTargetNode
             constr = (constr.type_masgn_type(asgn_node, type, masgn: masgn, optional: optional) or return)
           else
             _, constr = constr.synthesize_children(asgn_node).add_typing(asgn_node, type: AST::Builtin.any_type)
           end
 
-          if node.type == :splat
+          if node.is_a?(AST::Ruby::SplatNode)
             _, constr = constr.add_typing(node, type: type)
           end
         end
@@ -2944,10 +2958,10 @@ module Steep
     end
 
     def type_masgn(node)
-      lhs, rhs = node.children
+      rhs = node.value
 
       masgn = TypeInference::MultipleAssignment.new()
-      hint = masgn.hint_for_mlhs(lhs, context.type_env)
+      hint = masgn.hint_for_mlhs(node, context.type_env)
 
       rhs_type, lhs_constr = try_tuple_type!(rhs, hint: hint).to_ary
       rhs_type = deep_expand_alias(rhs_type) || rhs_type
@@ -2964,10 +2978,10 @@ module Steep
       optional = !falsys.empty?
 
       if truthy_rhs_type.is_a?(AST::Types::Tuple) || AST::Builtin::Array.instance_type?(truthy_rhs_type) || truthy_rhs_type.is_a?(AST::Types::Any)
-        constr = lhs_constr.type_masgn_type(lhs, truthy_rhs_type, masgn: masgn, optional: optional)
+        constr = lhs_constr.type_masgn_type(node, truthy_rhs_type, masgn: masgn, optional: optional)
       else
         ary_type = try_convert(truthy_rhs_type, :to_ary) || try_convert(truthy_rhs_type, :to_a) || AST::Types::Tuple.new(types: [truthy_rhs_type])
-        constr = lhs_constr.type_masgn_type(lhs, ary_type, masgn: masgn, optional: optional)
+        constr = lhs_constr.type_masgn_type(node, ary_type, masgn: masgn, optional: optional)
       end
 
       unless constr
@@ -2981,16 +2995,16 @@ module Steep
 
         constr = lhs_constr
 
-        each_descendant_node(lhs) do |node|
-          case node.type
-          when :lvasgn
-            _, constr = constr.lvasgn(node, AST::Builtin.any_type)
-          when :ivasgn
-            _, constr = constr.ivasgn(node, AST::Builtin.any_type)
-          when :gvasgn
-            _, constr = constr.gvasgn(node, AST::Builtin.any_type)
+        multiple_targets(node).flat_map {|target| [target, *each_descendant_node(target)] }.each do |target|
+          case target
+          when AST::Ruby::LocalVariableTargetNode
+            _, constr = constr.lvasgn(target, AST::Builtin.any_type)
+          when AST::Ruby::InstanceVariableTargetNode
+            _, constr = constr.ivasgn(target, AST::Builtin.any_type)
+          when AST::Ruby::GlobalVariableTargetNode
+            _, constr = constr.gvasgn(target, AST::Builtin.any_type)
           else
-            _, constr = constr.add_typing(node, type: AST::Builtin.any_type).to_ary
+            _, constr = constr.add_typing(target, type: AST::Builtin.any_type).to_ary
           end
         end
       end
@@ -3062,8 +3076,8 @@ module Steep
           [type, self, nil]
         end
       else
-        case
-        when !parent_node
+        case parent_node
+        when nil
           constr = self
 
           if (type, name = context.type_env.constant(constant_name, false))
@@ -3073,12 +3087,12 @@ module Steep
 
             return [type, constr, name]
           end
-        when parent_node.type == :cbase
-          _, constr = add_typing(parent_node, type: AST::Builtin.nil_type)
+        when :root
+          constr = self
 
-          if (type, name = constr.context.type_env.constant(constant_name, true))
+          if (type, name = context.type_env.constant(constant_name, true))
             if node
-              _, constr = constr.add_typing(node, type: type)
+              _, constr = add_typing(node, type: type)
             end
 
             return [type, constr, name]
@@ -3138,9 +3152,11 @@ module Steep
       end
     end
 
-    def type_lambda(node, params_node:, body_node:, type_hint:)
-      block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
-      params = TypeInference::BlockParams.from_node(params_node, annotations: block_annotations)
+    # `block` is the `LambdaNode`, or the block given to `#lambda` method
+    def type_lambda(node, block:, type_hint:)
+      body_node = block.body
+      block_annotations = source.annotations(block: block, factory: checker.factory, context: nesting)
+      params = TypeInference::BlockParams.from_node(block.parameters, annotations: block_annotations)
 
       if type_hint
         original_hint = type_hint
@@ -3184,13 +3200,13 @@ module Steep
         node_type_hint: nil
       )
 
-      block_constr.typing.cursor_context.set_body_context(node, block_constr.context)
+      block_constr.typing.cursor_context.set_body_context(block, block_constr.context)
 
       params.each_single_param do |param|
         _, block_constr = block_constr.synthesize(param.node, hint: param.type)
       end
 
-      block =
+      proc_block =
         if block_param = params.block_param
           if block_param_type = block_param.type
             # Expanding aliases because the cases below test the structure of the type
@@ -3226,9 +3242,11 @@ module Steep
           end
         end
 
-      if body_node
+      if empty_body?(body_node)
+        return_type = AST::Builtin.any_type
+      else
         return_type = block_constr.synthesize_block(
-          node: node,
+          node: block,
           block_body: body_node,
           block_type_hint: return_hint,
           next_type: return_hint
@@ -3251,7 +3269,7 @@ module Steep
           check_relation(sub_type: return_type, super_type: expected_block_type).else do |result|
             block_constr.typing.add_error(
               Diagnostic::Ruby::BlockBodyTypeMismatch.new(
-                node: node,
+                node: block,
                 expected: expected_block_type,
                 actual: return_type,
                 result: result
@@ -3261,8 +3279,6 @@ module Steep
             return_type = expected_block_type
           end
         end
-      else
-        return_type = AST::Builtin.any_type
       end
 
       block_type = AST::Types::Proc.new(
@@ -3271,22 +3287,30 @@ module Steep
           return_type: return_type,
           location: nil
         ),
-        block: block,
+        block: proc_block,
         self_type: block_annotations.self_type || self_hint
       )
 
       add_typing node, type: block_type
     end
 
+    # Type checks the child nodes
+    #
+    # The nodes of `ArgumentsNode` are type checked one by one.
+    #
     def synthesize_children(node, skips: [])
       skips = Set.new.compare_by_identity.merge(skips).delete(nil)
 
       # @type var constr: TypeConstruction
       constr = self
 
-      each_child_node(node) do |child|
+      node.each_child_node do |child|
         unless skips.include?(child)
-          _, constr = constr.synthesize(child)
+          if child.is_a?(AST::Ruby::ArgumentsNode)
+            constr = constr.synthesize_children(child, skips: skips)
+          else
+            _, constr = constr.synthesize(child)
+          end
         end
       end
 
@@ -3303,7 +3327,7 @@ module Steep
     KERNEL_BLOCK_GIVEN = MethodName("::Kernel#block_given?")
 
     def pure_send?(call, receiver, arguments)
-      return false unless call.node.type == :send || call.node.type == :csend
+      return false if !call.node.is_a?(AST::Ruby::CallNode) || literal_block(call.node)
       return false unless call.pure? || KNOWN_PURE_METHODS.superset?(Set.new(call.method_decls.map(&:method_name)))
 
       argishes = [*arguments]
@@ -3315,7 +3339,7 @@ module Steep
     end
 
     def deprecated_send?(call)
-      return unless call.node.type == :send || call.node.type == :csend
+      return if !call.node.is_a?(AST::Ruby::CallNode) || literal_block(call.node)
 
       call.method_decls.each do |decl|
         if pair = AnnotationsHelper.deprecated_annotation?(decl.method_def.each_annotation.to_a)
@@ -3326,7 +3350,7 @@ module Steep
       nil
     end
 
-    def type_send_interface(node, interface:, receiver:, receiver_type:, method_name:, arguments:, block_params:, block_body:, tapp:, hint:)
+    def type_send_interface(node, interface:, receiver:, receiver_type:, method_name:, arguments:, block:, tapp:, hint:)
       method = interface.methods[method_name]
 
       if method
@@ -3335,8 +3359,7 @@ module Steep
           method: method,
           method_name: method_name,
           arguments: arguments,
-          block_params: block_params,
-          block_body: block_body,
+          block: block,
           receiver_type: receiver_type,
           tapp: tapp,
           hint: hint
@@ -3345,7 +3368,7 @@ module Steep
         if call && constr
           case method_name.to_s
           when "[]="
-            if test_send_node(node) {|_, _, _, loc| !loc.dot }
+            if node.is_a?(AST::Ruby::CallNode) && !block && !node.location.call_operator
               last_arg = arguments.last or raise
               if typing.has_type?(last_arg)
                 call = call.with_return_type(typing.type_of(node: last_arg))
@@ -3383,41 +3406,26 @@ module Steep
             end
 
             if (_, message = deprecated_send?(call))
-              send_node, _ = deconstruct_sendish_and_block_nodes(node)
-              send_node or raise
-              _, _, _, loc = deconstruct_send_node!(send_node)
-
               constr.typing.add_error(
                 Diagnostic::Ruby::DeprecatedReference.new(
                   node: node,
-                  location: loc.selector,
+                  location: (node.location.message if node.is_a?(AST::Ruby::CallNode)) || node.location.expression,
                   message: message
                 )
               )
             end
           end
 
-          if node.type == :csend || ((node.type == :block || node.type == :numblock || node.type == :itblock) && node.children[0].type == :csend)
+          if node.is_a?(AST::Ruby::CallNode) && node.safe_navigation?
             optional_type = AST::Types::Union.build(types: [call.return_type, AST::Builtin.nil_type])
             call = call.with_return_type(optional_type)
           end
         else
           errors = [] #: Array[Diagnostic::Ruby::Base]
 
-          skips = [receiver]
-          skips << node.children[0] if node.type == :block
-
-          constr = synthesize_children(node, skips: skips)
-          if block_params
-            # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-            block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
-
-            constr.type_block_without_hint(
-              node: node,
-              block_params: TypeInference::BlockParams.from_node(block_params, annotations: block_annotations),
-              block_annotations: block_annotations,
-              block_body: block_body
-            ) do |error|
+          constr = synthesize_children(node, skips: [receiver, block])
+          if block
+            constr.type_block_without_hint(block: block) do |error|
               errors << error
             end
           end
@@ -3473,32 +3481,15 @@ module Steep
 
         constr.add_call(call)
       else
-        skips = [] #: Array[Parser::AST::Node?]
-        skips << receiver if receiver
-        skips << node.children[0] if node.type == :block
-        skips << block_params if block_params
-        skips << block_body if block_body
+        constr = synthesize_children(node, skips: [receiver, block])
+        if block
+          constr.type_block_without_hint(block: block)
 
-        constr = synthesize_children(node, skips: skips)
-        if block_params
-          # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-          block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
-
-          constr.type_block_without_hint(
-            node: node,
-            block_params: TypeInference::BlockParams.from_node(block_params, annotations: block_annotations),
-            block_annotations: block_annotations,
-            block_body: block_body
-          )
-        end
-
-        if node.type == :block
-          send_node = node.children[0]
-          case send_node.type
-          when :super, :zsuper
+          case node
+          when AST::Ruby::SuperNode, AST::Ruby::ForwardingSuperNode
             method_name = method_context!.name or raise
-            return fallback_to_any(send_node) do
-              Diagnostic::Ruby::UnexpectedSuper.new(node: send_node, method: method_name)
+            return fallback_to_any(node) do
+              Diagnostic::Ruby::UnexpectedSuper.new(node: node, method: method_name)
             end
           end
         end
@@ -3515,20 +3506,21 @@ module Steep
       end
     end
 
-    def type_send(node, send_node:, block_params:, block_body:, unwrap: false, tapp:, hint:)
+    def type_send(node, block:, unwrap: false, tapp:, hint:)
       # @type var constr: TypeConstruction
-      # @type var receiver: Parser::AST::Node?
+      # @type var receiver: AST::Ruby::Node?
 
-      case send_node.type
-      when :super, :zsuper
+      arguments = call_arguments(node)
+
+      case node
+      when AST::Ruby::SuperNode, AST::Ruby::ForwardingSuperNode
         receiver = nil
         method_name = method_context!.name
-        arguments = send_node.children
 
         if method_name.nil? || method_context!.super_method.nil?
-          return fallback_to_any(send_node) do
+          return fallback_to_any(node) do
             Diagnostic::Ruby::UnexpectedSuper.new(
-              node: send_node,
+              node: node,
               method: method_context&.name
             )
           end
@@ -3537,7 +3529,8 @@ module Steep
         recv_type = AST::Types::Self.instance
         constr = self
       else
-        receiver, method_name, *arguments = send_node.children
+        receiver = node.receiver
+        method_name = node.name
         if receiver
           recv_type, constr = synthesize(receiver)
         else
@@ -3552,7 +3545,7 @@ module Steep
       end
 
       receiver_type = checker.factory.deep_expand_alias(recv_type)
-      private = receiver.nil? || receiver.type == :self
+      private = receiver.nil? || receiver.is_a?(AST::Ruby::SelfNode)
 
       type, constr =
         case receiver_type
@@ -3560,24 +3553,12 @@ module Steep
           raise
 
         when AST::Types::Any
-          case node.type
-          when :block, :numblock, :itblock
-            # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-            block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
-            block_params or raise
+          constr = constr.synthesize_children(node, skips: [receiver, block])
 
-            constr = constr.synthesize_children(node.children[0], skips: [receiver])
-
-            constr.type_block_without_hint(
-              node: node,
-              block_params: TypeInference::BlockParams.from_node(block_params, annotations: block_annotations),
-              block_annotations: block_annotations,
-              block_body: block_body
-            ) do |error|
+          if block
+            constr.type_block_without_hint(block: block) do |error|
               constr.typing.errors << error
             end
-          else
-            constr = constr.synthesize_children(node, skips: [receiver])
           end
 
           constr.typing.add_error(
@@ -3600,13 +3581,13 @@ module Steep
               receiver_type: receiver_type,
               method_name: method_name,
               arguments: arguments,
-              block_params: block_params,
-              block_body: block_body,
+              block: block,
               tapp: tapp,
               hint: hint
             )
           else
-            constr = constr.synthesize_children(node, skips: [receiver])
+            constr = constr.synthesize_children(node, skips: [receiver, block])
+            constr.type_block_without_hint(block: block) if block
             constr.add_call(
               TypeInference::MethodCall::NoMethodError.new(
                 node: node,
@@ -3619,9 +3600,9 @@ module Steep
           end
         end
 
-      if node.type == :csend
-        # The receiver runs even when &. skips the arguments and method call.
+      if !block && node.is_a?(AST::Ruby::CallNode) && node.safe_navigation?
         constr = constr.update_type_env do |env|
+          # The receiver runs even when `&.` skips the arguments and the method call
           joined = receiver_env.join(env, receiver_env)
           if (call, call_type = env.pure_method_calls[node])
             joined.add_pure_call(node, call, call_type)
@@ -3681,13 +3662,13 @@ module Steep
       ]
     }
 
-    def try_special_method(node, receiver_type:, method_name:, method_overload:, arguments:, block_params:, block_body:, hint:)
+    def try_special_method(node, receiver_type:, method_name:, method_overload:, arguments:, block:, hint:)
       method_type = method_overload.method_type
       decls = method_overload.method_decls(method_name).to_set
 
       case
       when decl = decls.find {|decl| SPECIAL_METHOD_NAMES.fetch(:array_compact).include?(decl.method_name) }
-        if arguments.empty? && !block_params
+        if arguments.empty? && !block
           # compact
           return_type = method_type.type.return_type
           if AST::Builtin::Array.instance_type?(return_type)
@@ -3710,7 +3691,7 @@ module Steep
           end
         end
       when decl = decls.find {|decl| SPECIAL_METHOD_NAMES.fetch(:hash_compact).include?(decl.method_name) }
-        if arguments.empty? && !block_params
+        if arguments.empty? && !block
           # compact
           return_type = method_type.type.return_type
           if AST::Builtin::Hash.instance_type?(return_type)
@@ -3734,9 +3715,8 @@ module Steep
           end
         end
       when decl = decls.find {|decl| SPECIAL_METHOD_NAMES.fetch(:lambda).include?(decl.method_name) }
-        if block_params
-          # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-          type, constr = type_lambda(node, params_node: block_params, body_node: block_body, type_hint: hint)
+        if block
+          type, constr = type_lambda(node, block: block, type_hint: hint)
 
           call = TypeInference::MethodCall::Special.new(
             node: node,
@@ -3755,7 +3735,7 @@ module Steep
       nil
     end
 
-    def type_method_call(node, method_name:, receiver_type:, method:, arguments:, block_params:, block_body:, tapp:, hint:)
+    def type_method_call(node, method_name:, receiver_type:, method:, arguments:, block:, tapp:, hint:)
       # @type var fails: Array[[TypeInference::MethodCall::t, TypeConstruction]]
       fails = []
 
@@ -3770,8 +3750,7 @@ module Steep
               method_name: method_name,
               method_overload: overload,
               arguments: arguments,
-              block_params: block_params,
-              block_body: block_body,
+              block: block,
               hint: hint
             ) || constr.try_method_type(
               node,
@@ -3779,8 +3758,7 @@ module Steep
               method_name: method_name,
               method_overload: overload,
               arguments: arguments,
-              block_params: block_params,
-              block_body: block_body,
+              block: block,
               tapp: tapp,
               hint: hint
             )
@@ -3839,17 +3817,33 @@ module Steep
       end
     end
 
-    # Bypass :splat and :kwsplat
+    # Yields the value of `SplatNode` and `AssocSplatNode`, or the node itself
+    #
+    # Yields nothing if the node is an anonymous splat.
+    #
     def bypass_splat(node)
-      splat = node.type == :splat || node.type == :kwsplat
+      case node
+      when AST::Ruby::SplatNode
+        value = node.expression
+      when AST::Ruby::AssocSplatNode
+        value = node.value
+      else
+        return yield(node)
+      end
 
-      if splat
-        pair = yield(node.children[0])
+      if value
+        pair = yield(value)
         pair.constr.add_typing(node, type: pair.type)
         pair
       else
-        yield node
+        anonymous_splat(node)
       end
+    end
+
+    # Type checks `*` and `**` that pass the anonymous parameters of the method
+    def anonymous_splat(node)
+      typing.add_error(Diagnostic::Ruby::UnsupportedSyntax.new(node: node, message: "Anonymous splat is not supported"))
+      add_typing(node, type: AST::Builtin.any_type)
     end
 
     def apply_solution(errors, node:, method_type:)
@@ -3884,15 +3878,14 @@ module Steep
       false
     end
 
-    def jump_values(body, type)
-      values = [] #: Array[[Parser::AST::Node, AST::Types::t]]
+    # Returns the pairs of a node of the `node_class`, `BreakNode` or `NextNode`, and the type of the value
+    def jump_values(body, node_class)
+      values = [] #: Array[[AST::Ruby::Node, AST::Types::t]]
 
-      if body
-        each_jump_node(body) do |node|
-          if node.type == type && typing.has_type?(node)
-            value = node.children[0] #: Parser::AST::Node?
-            values << [node, value ? typing.type_of(node: value) : AST::Builtin.nil_type]
-          end
+      each_jump_node(body) do |node|
+        if node.is_a?(node_class) && typing.has_type?(node)
+          value = node.arguments
+          values << [node, value ? typing.type_of(node: value) : AST::Builtin.nil_type]
         end
       end
 
@@ -3900,7 +3893,7 @@ module Steep
     end
 
     def loop_type(result_type, body)
-      union_type(result_type, *jump_values(body, :break).map {|_, type| type })
+      union_type(result_type, *jump_values(body, AST::Ruby::BreakNode).map {|_, type| type })
     end
 
     def eliminate_vars(type, variables, to: AST::Builtin.any_type)
@@ -3916,11 +3909,10 @@ module Steep
       constr = self #: TypeConstruction
 
       arguments.each do |arg|
-        case arg.type
-        when :splat
-          type, constr = constr.synthesize(arg.children[0])
-          _, constr = constr.add_typing(arg, type: type)
-        when :kwargs
+        case arg
+        when AST::Ruby::SplatNode
+          _, constr = constr.bypass_splat(arg) {|value| constr.synthesize(value) }
+        when AST::Ruby::KeywordHashNode
           _, constr = constr.type_hash_record(arg, nil) || constr.type_hash(arg, hint: nil)
         else
           _, constr = constr.synthesize(arg)
@@ -3945,7 +3937,7 @@ module Steep
           )
 
         when TypeInference::SendArgs::PositionalArgs::NodeTypePair
-          _, constr = bypass_splat(arg.node) do |n|
+          _, constr = constr.bypass_splat(arg.node) do |n|
             constr.type_check_argument(
               n,
               type: arg.node_type,
@@ -3956,7 +3948,7 @@ module Steep
           end
 
         when TypeInference::SendArgs::PositionalArgs::UnexpectedArg
-          _, constr = bypass_splat(arg.node) do |n|
+          _, constr = constr.bypass_splat(arg.node) do |n|
             constr.synthesize(n)
           end
 
@@ -3964,7 +3956,7 @@ module Steep
           arg_type, _ =
             constr
               .with_child_typing()
-              .try_tuple_type!(arg.node.children[0])
+              .try_splat_tuple_type(arg.node)
           arg.type = arg_type
 
         when TypeInference::SendArgs::PositionalArgs::MissingArg
@@ -3973,7 +3965,7 @@ module Steep
         when TypeInference::SendArgs::KeywordArgs::ArgTypePairs
           arg.pairs.each do |pair|
             node, type = pair
-            _, constr = bypass_splat(node) do |node|
+            _, constr = constr.bypass_splat(node) do |node|
               constr.type_check_argument(
                 node,
                 type: type,
@@ -3984,19 +3976,18 @@ module Steep
           end
 
         when TypeInference::SendArgs::KeywordArgs::UnexpectedKeyword
-          if arg.node.type == :pair
-            arg.node.children.each do |nn|
-              _, constr = constr.synthesize(nn)
-            end
+          if arg.node.is_a?(AST::Ruby::AssocNode)
+            _, constr = constr.synthesize(arg.node.key)
+            _, constr = constr.synthesize(arg.node.value)
           else
-            _, constr = bypass_splat(arg.node) do |n|
+            _, constr = constr.bypass_splat(arg.node) do |n|
               constr.synthesize(n)
             end
           end
 
         when TypeInference::SendArgs::KeywordArgs::SplatArg
-          type, _ = bypass_splat(arg.node) do |sp_node|
-            if sp_node.type == :hash
+          type, _ = constr.bypass_splat(arg.node) do |sp_node|
+            if sp_node.is_a?(AST::Ruby::HashNode)
               pair = constr.type_hash_record(sp_node, nil) and break pair
             end
 
@@ -4059,13 +4050,13 @@ module Steep
       constr
     end
 
-    def try_method_type(node, receiver_type:, method_name:, method_overload:, arguments:, block_params:, block_body:, tapp:, hint:)
+    def try_method_type(node, receiver_type:, method_name:, method_overload:, arguments:, block:, tapp:, hint:)
       constr = self
 
       method_type = method_overload.method_type
       decls = method_overload.method_decls(method_name).to_set
 
-      if tapp && type_args = tapp.types?(module_context.nesting, checker, [])
+      if tapp && type_args = tapp.application.types?(module_context.nesting, checker, [])
         type_arity = method_type.type_params.size
         type_param_names = method_type.type_params.map(&:name)
 
@@ -4113,7 +4104,7 @@ module Steep
           if type_args.size < type_arity
             constr.typing.add_error(
               Diagnostic::Ruby::InsufficientTypeArgument.new(
-                node: tapp.node,
+                node: tapp,
                 type_args: type_args.map(&:value),
                 method_type: method_type
               )
@@ -4182,13 +4173,11 @@ module Steep
           constr = constr.type_check_untyped_args(arguments)
         end
 
-        if block_params
+        if block
           # block is given
 
-          # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-
-          block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
-          block_params_ = TypeInference::BlockParams.from_node(block_params, annotations: block_annotations)
+          block_annotations = source.annotations(block: block, factory: checker.factory, context: nesting)
+          block_params_ = TypeInference::BlockParams.from_node(block.parameters, annotations: block_annotations)
 
           if method_type.block
             fvs = method_type.type.return_type.free_variables.each.with_object(Set[]) do |var, fvs| #$ Set[Symbol]
@@ -4237,7 +4226,7 @@ module Steep
             if block_params_ && pairs
               # Block parameters are compatible with the block type
               block_constr = constr.for_block(
-                block_body,
+                block.body,
                 block_params: block_params_,
                 block_param_hint: method_type.block.type.params,
                 block_next_type: method_type.block.type.return_type,
@@ -4251,7 +4240,7 @@ module Steep
                 block_constr.typing.new_child()
               )
 
-              block_constr.typing.cursor_context.set_body_context(node, block_constr.context)
+              block_constr.typing.cursor_context.set_body_context(block, block_constr.context)
 
               pairs.each do |param, type|
                 case param
@@ -4327,8 +4316,8 @@ module Steep
                 block_type_hint = block_type_hint.subst(hint_subst) if hint_subst
 
                 block_body_type = block_constr.synthesize_block(
-                  node: node,
-                  block_body: block_body,
+                  node: block,
+                  block_body: block.body,
                   block_type_hint: block_type_hint,
                   next_type: method_type.block.type.return_type,
                   constraints: constraints
@@ -4377,7 +4366,7 @@ module Steep
                 else
                   # The block body has incompatible type
                   errors << Diagnostic::Ruby::BlockBodyTypeMismatch.new(
-                    node: node,
+                    node: block,
                     expected: method_type.block.type.return_type,
                     actual: block_body_type,
                     result: result
@@ -4393,7 +4382,7 @@ module Steep
                   if break_type = block_annotations.break_type
                     [break_type]
                   else
-                    block_constr.jump_values(block_body, :break).map do |_, type|
+                    block_constr.jump_values(block.body, AST::Ruby::BreakNode).map do |_, type|
                       type = type.subst(solution) if solution
                       eliminate_vars(type, type_param_names)
                     end
@@ -4404,7 +4393,7 @@ module Steep
                 block_constr.typing.save!
               else
                 # Failed to infer the type of block parameters
-                constr.type_block_without_hint(node: node, block_annotations: block_annotations, block_params: block_params_, block_body: block_body) do |error|
+                constr.type_block_without_hint(block: block) do |error|
                   errors << error
                 end
 
@@ -4414,7 +4403,7 @@ module Steep
             else
               # Block parameters are unsupported syntax
               errors << Diagnostic::Ruby::UnsupportedSyntax.new(
-                node: block_params,
+                node: block.parameters || block,
                 message: "Unsupported block params pattern, probably masgn?"
               )
 
@@ -4429,15 +4418,15 @@ module Steep
             if args
               # Block is given but method doesn't accept
               #
-              constr.type_block_without_hint(node: node, block_annotations: block_annotations, block_params: block_params_, block_body: block_body) do |error|
+              constr.type_block_without_hint(block: block) do |error|
                 errors << error
               end
 
-              case node.children[0].type
-              when :super, :zsuper
+              case node
+              when AST::Ruby::SuperNode, AST::Ruby::ForwardingSuperNode
                 unless method_context!.super_method
                   errors << Diagnostic::Ruby::UnexpectedSuper.new(
-                    node: node.children[0],
+                    node: node,
                     method: method_name
                   )
                 end
@@ -4451,14 +4440,8 @@ module Steep
               method_type = eliminate_vars(method_type, type_param_names)
               return_type = method_type.type.return_type
             else
-              if block_body
-                block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
-                type_block_without_hint(
-                  node: node,
-                  block_annotations: block_annotations,
-                  block_params: TypeInference::BlockParams.from_node(block_params, annotations: block_annotations),
-                  block_body: block_body
-                )
+              unless empty_body?(block.body)
+                type_block_without_hint(block: block)
               end
             end
           end
@@ -4479,16 +4462,16 @@ module Steep
               when true
                 # Skip type checking because it's untyped function
               else
-                _, block = forward_arg_type
+                _, forwarded_block = forward_arg_type
 
                 method_block_type = method_type.block&.to_proc_type || AST::Builtin.nil_type
-                forwarded_block_type = block&.to_proc_type || AST::Builtin.nil_type
+                forwarded_block_type = forwarded_block&.to_proc_type || AST::Builtin.nil_type
 
                 if result = constr.no_subtyping?(sub_type: forwarded_block_type, super_type: method_block_type)
                   errors << Diagnostic::Ruby::IncompatibleArgumentForwarding.new(
                     method_name: method_name,
                     node: forwarded_args_node,
-                    block_pair: [block, method_type.block],
+                    block_pair: [forwarded_block, method_type.block],
                     result: result
                   )
                 end
@@ -4626,24 +4609,14 @@ module Steep
       end
     end
 
-    def type_block_without_hint(node:, block_annotations:, block_params:, block_body:)
-      unless block_params
-        Diagnostic::Ruby::UnsupportedSyntax.new(
-          node: node.children[1],
-          message: "Unsupported block params pattern, probably masgn?"
-        ).tap do |error|
-          if block_given?
-            yield error
-          else
-            typing.add_error(error)
-          end
-        end
+    def type_block_without_hint(block:, &on_error)
+      on_error ||= -> (error) { typing.add_error(error) }
 
-        block_params = TypeInference::BlockParams.new(leading_params: [], optional_params: [], rest_param: nil, trailing_params: [], block_param: nil)
-      end
+      block_annotations = source.annotations(block: block, factory: checker.factory, context: nesting)
+      block_params = TypeInference::BlockParams.from_node(block.parameters, annotations: block_annotations)
 
       block_constr = for_block(
-        block_body,
+        block.body,
         block_params: block_params,
         block_param_hint: nil,
         block_next_type: nil,
@@ -4653,7 +4626,7 @@ module Steep
         node_type_hint: nil
       )
 
-      block_constr.typing.cursor_context.set_body_context(node, block_constr.context)
+      block_constr.typing.cursor_context.set_body_context(block, block_constr.context)
 
       block_params.params.each do |param|
         param.each_param do |param|
@@ -4661,22 +4634,18 @@ module Steep
         end
       end
 
-      block_type = block_constr.synthesize_block(node: node, block_type_hint: nil, block_body: block_body)
+      block_type = block_constr.synthesize_block(node: block, block_type_hint: nil, block_body: block.body)
 
       if expected_block_type = block_constr.block_context!.body_type
         block_constr.check_relation(sub_type: block_type, super_type: expected_block_type).else do |result|
-          Diagnostic::Ruby::BlockBodyTypeMismatch.new(
-            node: node,
-            expected: expected_block_type,
-            actual: block_type,
-            result: result
-          ).tap do |error|
-            if block_given?
-              yield error
-            else
-              block_constr.typing.add_error(error)
-            end
-          end
+          on_error[
+            Diagnostic::Ruby::BlockBodyTypeMismatch.new(
+              node: block,
+              expected: expected_block_type,
+              actual: block_type,
+              result: result
+            )
+          ]
         end
       end
     end
@@ -4685,13 +4654,15 @@ module Steep
       if arrayish = try_convert_to_array(type)
         masgn = TypeInference::MultipleAssignment.new()
         assignments = masgn.expand(node, arrayish, false) or raise "#{arrayish} is expected to be array-ish"
-        assignments.leading_assignments.each do |pair|
-          node, type = pair
+        assignments.each do |pair|
+          param, type = pair
+          param = param.expression if param.is_a?(AST::Ruby::SplatNode)
 
-          if node.type == :arg
-            hash[node.children[0]] = type
-          else
-            set_up_block_mlhs_params_env(node, type, hash, &block)
+          case param
+          when AST::Ruby::RequiredParameterNode
+            hash[param.name] = type
+          when AST::Ruby::MultiTargetNode
+            set_up_block_mlhs_params_env(param, type, hash, &block)
           end
         end
       else
@@ -4715,8 +4686,8 @@ module Steep
               Steep.logger.fatal { "`#{non_array_type}#to_ary` returns non-array-ish type" }
               annotation_types = param.variable_types()
               each_descendant_node(error_node) do |n|
-                if n.type == :arg
-                  name = n.children[0]
+                if n.is_a?(AST::Ruby::RequiredParameterNode)
+                  name = n.name
                   param_types_hash[name] = annotation_types[name] || AST::Builtin.any_type
                 end
               end
@@ -4749,7 +4720,7 @@ module Steep
       pins = context.type_env.pin_local_variables(nil)
 
       type_env = context.type_env
-      type_env = type_env.invalidate_pure_node(Parser::AST::Node.new(:self)) if block_self_hint || block_annotations.self_type
+      type_env = type_env.invalidate_self if block_self_hint || block_annotations.self_type
       type_env = type_env.merge(local_variable_types: pins)
       type_env = type_env.merge(local_variable_types: param_types)
       type_env = TypeInference::TypeEnvBuilder.new(
@@ -4768,7 +4739,7 @@ module Steep
         end,
         TypeInference::TypeEnvBuilder::Command::ImportLocalVariableAnnotations.new(block_annotations).merge!.on_duplicate! do |name, outer_type, inner_type|
           next if outer_type.is_a?(AST::Types::Var) || inner_type.is_a?(AST::Types::Var)
-          next unless body_node
+          next if empty_body?(body_node)
 
           if result = no_subtyping?(sub_type: outer_type, super_type: inner_type)
             typing.add_error Diagnostic::Ruby::IncompatibleAnnotation.new(
@@ -4833,53 +4804,49 @@ module Steep
     end
 
     def synthesize_block(node:, block_type_hint:, block_body:, next_type: nil, constraints: Subtyping::Constraints.empty)
-      if block_body
-        body_type, _, context = synthesize(block_body, hint: block_context&.body_type || block_type_hint)
+      body_type, _, context = synthesize(block_body, hint: block_context&.body_type || block_type_hint)
 
-        # The block evaluates to the values of `next` too
-        # The values that are incompatible with `next_type` are reported at the `next`, and are not included in the type of the block
-        next_types = jump_values(block_body, :next).filter_map do |next_node, type|
-          if next_type
-            result = check_relation(sub_type: type, super_type: next_type, constraints: constraints)
+      # The block evaluates to the values of `next` too
+      # The values that are incompatible with `next_type` are reported at the `next`, and are not included in the type of the block
+      next_types = jump_values(block_body, AST::Ruby::NextNode).filter_map do |next_node, type|
+        if next_type
+          result = check_relation(sub_type: type, super_type: next_type, constraints: constraints)
 
-            if result.failure?
-              typing.add_error(
-                Diagnostic::Ruby::BreakTypeMismatch.new(
-                  node: next_node,
-                  expected: next_type,
-                  actual: type,
-                  result: result
-                )
-              )
-              next
-            end
-          end
-
-          type
-        end
-        body_type = union_type(body_type, *next_types)
-
-        if annotated_body_type = block_context&.body_type
-          if result = no_subtyping?(sub_type: body_type, super_type: annotated_body_type)
+          if result.failure?
             typing.add_error(
-              Diagnostic::Ruby::BlockBodyTypeMismatch.new(
-                node: node,
-                expected: annotated_body_type,
-                actual: body_type,
+              Diagnostic::Ruby::BreakTypeMismatch.new(
+                node: next_node,
+                expected: next_type,
+                actual: type,
                 result: result
               )
             )
+            next
           end
-          body_type = annotated_body_type
         end
 
-        range = block_body.loc.expression.end_pos..node.loc.end.begin_pos
-        typing.cursor_context.set(range, context)
-
-        body_type
-      else
-        AST::Builtin.nil_type
+        type
       end
+      body_type = union_type(body_type, *next_types)
+
+      if annotated_body_type = block_context&.body_type
+        if result = no_subtyping?(sub_type: body_type, super_type: annotated_body_type)
+          typing.add_error(
+            Diagnostic::Ruby::BlockBodyTypeMismatch.new(
+              node: node,
+              expected: annotated_body_type,
+              actual: body_type,
+              result: result
+            )
+          )
+        end
+        body_type = annotated_body_type
+      end
+
+      range = last_statements(block_body).location.expression.end_pos..node.location.closing.start_pos
+      typing.cursor_context.set(range, context)
+
+      body_type
     end
 
     def nesting
@@ -5046,28 +5013,19 @@ module Steep
     end
 
     def namespace_module?(node)
-      # @type var nodes: Array[Parser::AST::Node]
-      nodes =
-        case node.type
-        when :class, :module
-          node.children.last&.yield_self {|child|
-            if child.type == :begin
-              child.children
-            else
-              [child]
-            end
-          } || []
-        else
-          return false
-        end
+      body = node.body
 
-      !nodes.empty? && nodes.all? {|child| child.type == :class || child.type == :module}
+      if body.is_a?(AST::Ruby::StatementsNode)
+        !body.body.empty? && body.body.all? {|child| child.is_a?(AST::Ruby::ClassNode) || child.is_a?(AST::Ruby::ModuleNode) }
+      else
+        false
+      end
     end
 
     def type_any_rec(node, only_children: false)
       add_typing node, type: AST::Builtin.any_type unless only_children
 
-      each_child_node(node) do |child|
+      node.each_child_node do |child|
         type_any_rec(child)
       end
 
@@ -5143,14 +5101,10 @@ module Steep
     end
 
     def try_tuple_type!(node, hint: nil)
-      if node.type == :array
-        if node.children.size == 1 && node.children[0]&.type == :splat
+      if node.is_a?(AST::Ruby::ArrayNode)
+        if (splat_node = node.elements.first).is_a?(AST::Ruby::SplatNode) && node.elements.size == 1
           # Skip the array construct
-          splat_node = node.children[0] or raise
-          splat_value = splat_node.children[0] or raise
-
-          type, constr = try_tuple_type!(splat_value, hint: hint)
-          _, constr = constr.add_typing(splat_node, type: AST::Types::Any.instance)
+          type, constr = try_splat_tuple_type(splat_node, hint: hint)
           return constr.add_typing(node, type: type)
         end
         if hint.nil? || hint.is_a?(AST::Types::Tuple)
@@ -5165,16 +5119,24 @@ module Steep
       synthesize(node, hint: hint)
     end
 
-    def try_tuple_type(array_node, hint)
-      raise unless array_node.type == :array
+    # Returns the type of the value given to the splat operator
+    def try_splat_tuple_type(splat_node, hint: nil)
+      if value = splat_node.expression
+        type, constr = try_tuple_type!(value, hint: hint)
+        _, constr = constr.add_typing(splat_node, type: AST::Types::Any.instance)
+        Pair.new(type: type, constr: constr)
+      else
+        anonymous_splat(splat_node)
+      end
+    end
 
+    def try_tuple_type(array_node, hint)
       constr = self #: TypeConstruction
       element_types = [] #: Array[AST::Types::t]
 
-      array_node.children.each_with_index do |child, index|
-        if child.type == :splat
-          type, constr = constr.synthesize(child.children[0])
-          typing.add_typing(child, type, nil)
+      array_node.elements.each_with_index do |child, index|
+        if child.is_a?(AST::Ruby::SplatNode)
+          type, constr = constr.bypass_splat(child) {|value| constr.synthesize(value) }
           if converted_type = try_convert(type, :to_a)
             if converted_type.is_a?(AST::Types::Tuple)
               element_types.push(*converted_type.types)
@@ -5283,10 +5245,10 @@ module Steep
       constr = self #: TypeConstruction
       element_types = [] #: Array[AST::Types::t]
 
-      each_child_node(node) do |child|
-        case child.type
-        when :splat
-          type, constr = constr.synthesize(child.children[0], hint: hint)
+      node.elements.each do |child|
+        case child
+        when AST::Ruby::SplatNode
+          type, constr = constr.bypass_splat(child) {|value| constr.synthesize(value, hint: hint) }
 
           type = try_convert(type, :to_a) || type
 
@@ -5310,8 +5272,6 @@ module Steep
     end
 
     def type_hash_record(hash_node, record_type)
-      raise unless hash_node.type == :hash || hash_node.type == :kwargs
-
       constr = self #: TypeConstruction
 
       if record_type
@@ -5322,26 +5282,16 @@ module Steep
 
       elems = {} #: Hash[AST::Types::Record::key, AST::Types::t]
 
-      each_child_node(hash_node) do |child|
-        if child.type == :pair
-          case child.children[0].type
-          when :sym, :int, :str, :true, :false
-            key_node = child.children[0] #: Parser::AST::Node
-            value_node = child.children[1] #: Parser::AST::Node
+      hash_node.elements.each do |child|
+        if child.is_a?(AST::Ruby::AssocNode)
+          key_node = child.key
 
-            key =
-              case key_node.type
-              when :sym, :int, :str
-                key_node.children[0]
-              when :true
-                true
-              when :false
-                false
-              end #: AST::Types::Record::key
+          if literal = literal_type(key_node)
+            key = literal.value #: AST::Types::Record::key
 
             _, constr = constr.synthesize(key_node, hint: AST::Types::Literal.new(value: key))
 
-            value_type, constr = constr.synthesize(value_node, hint: hints[key])
+            value_type, constr = constr.synthesize(child.value, hint: hints[key])
 
             if hints.key?(key)
               hint_type = hints.fetch(key)
@@ -5408,20 +5358,19 @@ module Steep
 
       constr = self #: TypeConstruction
 
-      if hash_node.children.empty?
+      if hash_node.elements.empty?
         key_types << key_hint if key_hint
         value_types << value_hint if value_hint
       else
-        hash_node.children.each do |elem|
-          case elem.type
-          when :pair
-            key_node, value_node = elem.children
-            key_type, constr = constr.synthesize(key_node, hint: key_hint)
-            value_type, constr = constr.synthesize(value_node, hint: value_hint)
+        hash_node.elements.each do |elem|
+          case elem
+          when AST::Ruby::AssocNode
+            key_type, constr = constr.synthesize(elem.key, hint: key_hint)
+            value_type, constr = constr.synthesize(elem.value, hint: value_hint)
 
             key_types << key_type
             value_types << value_type
-          when :kwsplat
+          when AST::Ruby::AssocSplatNode
             bypass_splat(elem) do |elem_|
               constr.synthesize(elem_, hint: hint_hash).tap do |(type, _)|
                 if AST::Builtin::Hash.instance_type?(type)

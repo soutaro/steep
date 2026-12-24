@@ -63,7 +63,7 @@ bundle exec rake build
 ## Architecture Overview
 
 ### Core Type Checking Flow
-1. **Parser Phase**: Ruby code is parsed into AST using the parser gem
+1. **Parser Phase**: Ruby code is parsed with Prism and translated to `AST::Ruby` nodes by `AST::Ruby::Builder`, with annotations and type assertions in the tree
 2. **Type Construction**: `TypeConstruction` class builds typed AST by:
    - Reading RBS signatures from sig/ directories
    - Processing annotations (@type, @dynamic, etc.)

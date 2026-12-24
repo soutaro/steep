@@ -33,9 +33,9 @@ module Steep
               text = changes.inject("") {|text, change| change.apply_to(text) }
               source = Source.parse(text, path: path, factory: factory)
 
-              source.each_annotation.sort_by {|node, _| [node.loc.expression.begin_pos, node.loc.expression.end_pos] }.each do |node, annotations|
-                loc = node.loc
-                stdout.puts "#{path}:#{loc.line}:#{loc.column}:#{node.type}:\t#{node.loc.expression.source.lines.first}"
+              source.each_annotation.sort_by {|node, _| node.location.expression.start_pos }.each do |node, annotations|
+                loc = node.location.expression
+                stdout.puts "#{path}:#{loc.start_line}:#{loc.start_column}:#{node.type.name.delete_suffix("_node")}:\t#{loc.source.lines.first}"
                 annotations.each do |annotation|
                   annotation.location or raise
                   stdout.puts "  #{annotation.location.source}"

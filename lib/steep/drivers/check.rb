@@ -120,7 +120,7 @@ module Steep
 
           begin
             source = Source.parse(expr, path: expr_path, factory: subtyping.factory)
-          rescue ::Parser::SyntaxError => exn
+          rescue AST::Ruby::Builder::SyntaxError => exn
             stdout.puts Rainbow("Syntax error in #{expr_path}: #{exn.message}").red.bold
             total += 1
             next

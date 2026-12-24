@@ -1,7 +1,5 @@
 module Steep
   class Locator
-    extend NodeHelper
-
     module TypeNameLocator
       def type_name_at(position, type)
         buffer = type.location&.buffer or raise
@@ -74,8 +72,6 @@ module Steep
     end
 
     class Ruby
-      include NodeHelper
-
       attr_reader :source
 
       def initialize(source)
@@ -85,75 +81,28 @@ module Steep
       def find(line, column)
         position = source.buffer.loc_to_pos([line, column])
 
-        if nodes = source.find_heredoc_nodes(line, column, position)
-          heredoc_node, *parent_nodes = nodes
-          heredoc_node or raise
-          each_child_node(heredoc_node) do |child_node|
-            if result = find_ruby_node_in(position, child_node, nodes)
-              return ruby_result_from_node(result, position)
-            end
-          end
-          return NodeResult.new(heredoc_node, parent_nodes)
-        end
+        if nodes = source.find_nodes(line: line, column: column)
+          node, *parents = nodes
+          node or raise
+          result = NodeResult.new(node, parents)
 
-        if source.node && node = find_ruby_node_in(position, source.node, [])
-          ruby_result_from_node(node, position)
-        else
-          comment = source.comments.find { _1.location.expression.begin_pos <= position && position <= _1.location.expression.end_pos }
-          if comment
-            CommentResult.new(comment, nil)
+          case node
+          when AST::Ruby::TypeAssertionNode
+            return TypeAssertionResult.new(node.assertion, result)
+          when AST::Ruby::TypeApplicationNode
+            return TypeApplicationResult.new(node.application, result)
           end
         end
-      end
 
-      def ruby_result_from_node(node, position)
-        case node.node.type
-        when :assertion
-          TypeAssertionResult.new(node.node.children[1], node)
-        when :tapp
-          application = node.node.children[1] #: AST::Node::TypeApplication
-          TypeApplicationResult.new(application, node)
-        else
-          comment = source.comments.find do
-            _1.location.expression.begin_pos <= position && position <= _1.location.expression.end_pos
-          end
-
-          if block_node = source.find_block_node([node.node, *node.parents])
-            source.each_block_annotation(block_node) do |annotation|
-              if location = annotation.location
-                if location.start_pos <= position && position <= location.end_pos
-                  return AnnotationResult.new(annotation, node, block_node)
-                end
-              end
-            end
-          end
-
-          if comment
-            return CommentResult.new(comment, NodeResult.new(node.node, node.parents))
-          end
-
-          node
+        if (annotation, annotated_node = source.find_annotation(position))
+          return AnnotationResult.new(annotation, result, annotated_node)
         end
-      end
 
-      def find_ruby_node_in(position, node, parents)
-        return unless node
-
-        range = node.location.expression&.to_range
-
-        return unless range
-
-        if range.begin <= position && position <= range.end
-          parents.unshift(node)
-          each_child_node(node) do |child|
-            if result = find_ruby_node_in(position, child, parents)
-              return result
-            end
-          end
-
-          parents.shift
-          return NodeResult.new(node, parents)
+        if comment = source.comments.find { _1.location.start_pos <= position && position <= _1.location.end_pos }
+          return CommentResult.new(comment, result)
         end
+
+        result
       end
     end
 

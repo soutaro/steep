@@ -7,10 +7,7 @@ class NodeHelperTest < Minitest::Test
 
   include FactoryHelper
 
-  # `NodeHelper` has `test_*` methods, which are run as tests if the module is included in the test class
-  class Helper
-    include Steep::NodeHelper
-  end
+  include Steep::NodeHelper
 
   # Returns the sources of the `break` and `next` nodes that jump from the block of the first line
   def jump_sources: (untyped ruby) -> untyped

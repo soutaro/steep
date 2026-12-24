@@ -8,12 +8,7 @@ module Steep
         attr_reader :name
 
         def initialize(node:, context:, name:)
-          const = node.children[0]
-          loc = if const
-                  const.loc.expression.join(node.loc.name)
-                else
-                  node.loc.name
-                end
+          loc = node.is_a?(AST::Ruby::ConstantPathWriteNode) ? node.target.location.expression : name_location(node)
           super(node: node, location: loc)
           @context = context
           @name = name

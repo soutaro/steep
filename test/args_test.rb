@@ -23,8 +23,8 @@ class ArgsTest < Minitest::Test
   end
 
   def parse_args(source)
-    node = parse_ruby(source).node
-    _, _, *args = node.children
+    node = dig(parse_ruby(source).node, 0)
+    args = [*node.arguments&.arguments, *node.block]
 
     if block_given?
       yield node, args
@@ -189,12 +189,12 @@ class ArgsTest < Minitest::Test
         assert_equal 2, pairs.size
 
         pairs[0].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 0), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :key), node
           assert_equal parse_type(":x"), type
         end
 
         pairs[1].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 1), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :value), node
           assert_equal parse_type("Integer"), type
         end
 
@@ -211,12 +211,12 @@ class ArgsTest < Minitest::Test
         assert_equal 2, pairs.size
 
         pairs[0].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 0), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :key), node
           assert_equal parse_type(":x"), type
         end
 
         pairs[1].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 1), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :value), node
           assert_equal parse_type("Integer"), type
         end
 
@@ -233,12 +233,12 @@ class ArgsTest < Minitest::Test
         assert_equal 2, pairs.size
 
         pairs[0].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 0), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :key), node
           assert_equal parse_type("::Symbol"), type
         end
 
         pairs[1].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 1), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :value), node
           assert_equal parse_type("Integer"), type
         end
 
@@ -298,12 +298,12 @@ class ArgsTest < Minitest::Test
         assert_equal 2, pairs.size
 
         pairs[0].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 0), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :key), node
           assert_equal parse_type(":x"), type
         end
 
         pairs[1].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 1), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :value), node
           assert_equal parse_type("Integer"), type
         end
 
@@ -321,12 +321,12 @@ class ArgsTest < Minitest::Test
         assert_equal 2, pairs.size
 
         pairs[0].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 0), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :key), node
           assert_equal parse_type(":x"), type
         end
 
         pairs[1].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 1), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :value), node
           assert_equal parse_type("Integer"), type
         end
 
@@ -344,12 +344,12 @@ class ArgsTest < Minitest::Test
         assert_equal 2, pairs.size
 
         pairs[0].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 0), node
+          assert_equal dig(args.arguments, 0, :elements, 0, :key), node
           assert_equal parse_type("::Symbol"), type
         end
 
         pairs[1].tap do |node, type|
-          assert_equal dig(args.arguments, 0, 0, 1),node
+          assert_equal dig(args.arguments, 0, :elements, 0, :value),node
           assert_equal parse_type("Integer"), type
         end
 
@@ -372,7 +372,7 @@ class ArgsTest < Minitest::Test
         a, kwargs = kwargs.next()
 
         assert_instance_of SendArgs::KeywordArgs::SplatArg, a
-        assert_equal args.arguments[0].children[0], a.node
+        assert_equal dig(args.arguments, 0, :elements, 0), a.node
         assert_nil a.type
 
         assert_instance_of SendArgs::KeywordArgs, kwargs
@@ -628,12 +628,12 @@ class ArgsTest < Minitest::Test
           end
         end
 
-        assert_equal parse_type(":a"), pairs[dig(args.arguments[0], 0, 0)]
-        assert_equal parse_type("String"), pairs[dig(args.arguments[0], 0, 1)]
-        assert_equal parse_type(":b"), pairs[dig(args.arguments[0], 1, 0)]
-        assert_equal parse_type("Symbol"), pairs[dig(args.arguments[0], 1, 1)]
-        assert_equal parse_type("::Symbol"), pairs[dig(args.arguments[0], 2, 0)]
-        assert_equal parse_type("bool"), pairs[dig(args.arguments[0], 2, 1)]
+        assert_equal parse_type(":a"), pairs[dig(args.arguments, 0, :elements, 0, :key)]
+        assert_equal parse_type("String"), pairs[dig(args.arguments, 0, :elements, 0, :value)]
+        assert_equal parse_type(":b"), pairs[dig(args.arguments, 0, :elements, 1, :key)]
+        assert_equal parse_type("Symbol"), pairs[dig(args.arguments, 0, :elements, 1, :value)]
+        assert_equal parse_type("::Symbol"), pairs[dig(args.arguments, 0, :elements, 2, :key)]
+        assert_equal parse_type("bool"), pairs[dig(args.arguments, 0, :elements, 2, :value)]
       end
     end
 
@@ -667,7 +667,7 @@ class ArgsTest < Minitest::Test
           end
         end
 
-        assert_equal parse_type("{ a: String }"), pairs[dig(args.arguments[0], 0)]
+        assert_equal parse_type("{ a: String }"), pairs[dig(args.arguments, 0, :elements, 0)]
       end
 
       SendArgs.new(node: node, arguments: args, type: parse_method_type("(a: String) -> void")).tap do |args|
@@ -686,7 +686,7 @@ class ArgsTest < Minitest::Test
           end
         end
 
-        assert_equal :unexpected, pairs[dig(args.arguments[0], 0)]
+        assert_equal :unexpected, pairs[dig(args.arguments, 0, :elements, 0)]
       end
     end
   end
@@ -707,7 +707,7 @@ class ArgsTest < Minitest::Test
           end
         end
 
-        assert_equal parse_type("::Hash[::Symbol, String & Symbol & bool]"), pairs[dig(args.arguments[0], 0)]
+        assert_equal parse_type("::Hash[::Symbol, String & Symbol & bool]"), pairs[dig(args.arguments, 0, :elements, 0)]
       end
 
       SendArgs.new(node: node, arguments: args, type: parse_method_type("(a: String) -> void")).tap do |args|
@@ -726,7 +726,7 @@ class ArgsTest < Minitest::Test
           end
         end
 
-        assert_equal :unexpected, pairs[dig(args.arguments[0], 0)]
+        assert_equal :unexpected, pairs[dig(args.arguments, 0, :elements, 0)]
       end
     end
   end
@@ -737,8 +737,8 @@ class ArgsTest < Minitest::Test
         foo(1, ...)
       end
     RUBY
-    node = dig(node, 2)
-    _, _, *args = node.children
+    node = dig(node, 0, :body, 0)
+    args = node.arguments.arguments
 
     [node, args].tap do |node, args|
       SendArgs.new(node: node, arguments: args, type: parse_method_type("(Integer, String) -> void")).tap do |args|

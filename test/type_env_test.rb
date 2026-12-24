@@ -71,7 +71,7 @@ class TypeEnvTest < Minitest::Test
     with_factory do
       env = TypeEnv.new(constant_env)
 
-      node1 = parse_ruby("array[1].foo").node
+      node1 = dig(parse_ruby("array[1].foo").node, 0)
       call1 = MethodCall::Typed.new(
         node: node1,
         context: MethodCall::TopLevelContext.new,
@@ -82,7 +82,7 @@ class TypeEnvTest < Minitest::Test
         return_type: parse_type("::String | ::Integer")
       )
 
-      node2 = parse_ruby("array[1]").node
+      node2 = dig(parse_ruby("array[1]").node, 0)
       call2 = MethodCall::Typed.new(
         node: node1,
         context: MethodCall::TopLevelContext.new,
@@ -180,7 +180,7 @@ class TypeEnvTest < Minitest::Test
       # end
       #
 
-      node1 = parse_ruby("a = nil; a[0]").node.children[1]
+      node1 = dig(parse_ruby("a = nil; a[0]").node, 1)
       call1 = MethodCall::Typed.new(
         node: node1,
         context: MethodCall::TopLevelContext.new,
@@ -190,7 +190,7 @@ class TypeEnvTest < Minitest::Test
         method_decls: [],
         return_type: parse_type("::Integer | nil")
       )
-      node2 = parse_ruby("b = nil; b[0]").node.children[1]
+      node2 = dig(parse_ruby("b = nil; b[0]").node, 1)
       call2 = MethodCall::Typed.new(
         node: node2,
         context: MethodCall::TopLevelContext.new,
@@ -230,7 +230,7 @@ class TypeEnvTest < Minitest::Test
       #   # array[0]: nil
       # end
 
-      node = parse_ruby("a = nil; array[0]").node.children[1]
+      node = dig(parse_ruby("a = nil; array[0]").node, 1)
       call = MethodCall::Typed.new(
         node: node,
         context: MethodCall::TopLevelContext.new,

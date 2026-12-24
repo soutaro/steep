@@ -13,13 +13,13 @@ module Steep
 
           @definitions = Set[].compare_by_identity
           @references = Set[].compare_by_identity
-          @declarations = {} #: Hash[Parser::AST::Node, Parser::AST::Node]
+          @declarations = {} #: Hash[AST::Ruby::Node, AST::Ruby::Node]
           @declarations.compare_by_identity
         end
 
         def add_definition(node, declaration: nil)
-          case node.type
-          when :casgn, :const
+          case node
+          when AST::Ruby::ConstantReadNode, AST::Ruby::ConstantPathNode, AST::Ruby::ConstantWriteNode
             @definitions << node
             @declarations[node] = declaration if declaration
           else
@@ -34,8 +34,8 @@ module Steep
         end
 
         def add_reference(node)
-          case node.type
-          when :const
+          case node
+          when AST::Ruby::ConstantReadNode, AST::Ruby::ConstantPathNode
             @references << node
           else
             raise "Unexpected constant reference: #{node.type}"
@@ -66,8 +66,8 @@ module Steep
         end
 
         def add_definition(node)
-          case node.type
-          when :def, :defs
+          case node
+          when AST::Ruby::DefNode
             @definitions << node
           else
             raise "Unexpected method definition: #{node.type}"
@@ -77,8 +77,8 @@ module Steep
         end
 
         def add_reference(node)
-          case node.type
-          when :send, :block
+          case node
+          when AST::Ruby::CallNode
             @references << node
           else
             raise "Unexpected method reference: #{node.type}"

@@ -1,6 +1,8 @@
 module Steep
   module Server
     class TypeCheckDatabase
+      extend NodeHelper
+
       Entry =
         _ = Struct.new(:name, :role, :start_line, :start_character, :end_line, :end_character, :kind, :full_range, keyword_init: true) do
           # @implements Entry
@@ -130,10 +132,8 @@ module Steep
 
         index.constant_index.each do |name, entry|
           entry.definitions.each do |node|
-            if location = constant_definition_location(node)
-              full_location = entry.declaration(node).location.expression #: Parser::Source::Range
-              push_entry(entries, seen, name: name.to_s, role: :definition, location: location, full_location: full_location)
-            end
+            full_location = entry.declaration(node).location.expression
+            push_entry(entries, seen, name: name.to_s, role: :definition, location: constant_definition_location(node), full_location: full_location)
           end
           entry.references.each do |node|
             push_entry(entries, seen, name: name.to_s, role: :reference, location: node.location.expression)
@@ -142,8 +142,7 @@ module Steep
 
         index.method_index.each do |name, entry|
           entry.definitions.each do |node|
-            location = (_ = node.location).name #: Parser::Source::Range
-            push_entry(entries, seen, name: name.to_s, role: :definition, location: location, full_location: node.location.expression)
+            push_entry(entries, seen, name: name.to_s, role: :definition, location: node.location.name, full_location: node.location.expression)
           end
         end
 
@@ -155,7 +154,7 @@ module Steep
             end
           next unless decls
 
-          location = method_call_location(node) or next
+          location = method_name_location(node)
           decls.each do |decl|
             push_entry(entries, seen, name: decl.method_name.to_s, role: :reference, location: location)
           end
@@ -165,44 +164,22 @@ module Steep
       end
 
       def self.constant_definition_location(node)
-        case node.type
-        when :const
-          node.location.expression #: Parser::Source::Range
-        when :casgn
-          name_location = (_ = node.location).name #: Parser::Source::Range
-          if parent = node.children[0]
-            parent_location = parent.location.expression #: Parser::Source::Range
-            parent_location.join(name_location)
-          else
-            name_location
-          end
-        end
-      end
-
-      def self.method_call_location(node)
-        case node.type
-        when :block, :numblock, :itblock
-          method_call_location(node.children.fetch(0))
-        else
-          location = node.location
-          selector = location.respond_to?(:selector) ? (_ = location).selector : nil #: Parser::Source::Range?
-          selector || location.expression
-        end
+        node.is_a?(AST::Ruby::ConstantWriteNode) ? node.location.name : node.location.expression
       end
 
       def self.push_entry(entries, seen, name:, role:, location:, full_location: nil)
-        key = [name, role, location.line, location.column, location.last_line, location.last_column] #: Array[untyped]
+        key = [name, role, location.start_pos, location.end_pos] #: Array[untyped]
         return if seen.include?(key)
         seen << key
 
         entries << Entry.new(
           name: name,
           role: role,
-          start_line: location.line - 1,
-          start_character: location.column,
-          end_line: location.last_line - 1,
-          end_character: location.last_column,
-          full_range: full_location && [full_location.line - 1, full_location.column, full_location.last_line - 1, full_location.last_column]
+          start_line: location.start_line - 1,
+          start_character: location.start_column,
+          end_line: location.end_line - 1,
+          end_character: location.end_column,
+          full_range: full_location && [full_location.start_line - 1, full_location.start_column, full_location.end_line - 1, full_location.end_column]
         )
       end
 

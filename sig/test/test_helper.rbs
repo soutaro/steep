@@ -51,9 +51,14 @@ module TestHelper
 
   def assert_finally: (?timeout: untyped) ?{ (?) -> untyped } -> untyped
 
-  def dig: (untyped node, *untyped indexes) -> untyped
-
-  def lvar_in: (untyped node, untyped name) -> untyped
+  # Returns the node found by following the path from the node
+  #
+  # A symbol in the path is the name of the attribute. An integer is the index in the statements, the arguments, or the array.
+  #
+  # ```ruby
+  # dig(source.node, 1, :value, :arguments, 0)     # The first argument of the call that is assigned in the second statement
+  # ```
+  def dig: (untyped node, *untyped path) -> untyped
 
   def flush_queue: (untyped queue) -> untyped
 

@@ -36,66 +36,62 @@ module Steep
       end
 
       def run(line:, column:)
-        nodes = source.find_nodes(line: line, column: column)
-
-        return unless nodes
+        nodes = source.find_nodes(line: line, column: column) or return
+        pos = buffer.loc_to_pos([line, column])
 
         typing = type_check!(line: line, column: column)
-        argument_nodes = [] #: Array[Parser::AST::Node]
 
-        while true
-          node = nodes.shift()
-          parent = nodes.first
+        nodes.each.with_index do |node, index|
+          next unless node.is_a?(AST::Ruby::CallNode)
 
-          node or return
-          argument_nodes << node
+          opening = node.location.opening or next
+          closing = node.location.closing or next
 
-          if node.type == :send || node.type == :csend
-            pos = buffer.loc_to_pos([line, column])
-            begin_loc = (_ = node.loc).begin #: Parser::Source::Range?
-            end_loc = (_ = node.loc).end #: Parser::Source::Range?
-
-            if begin_loc && end_loc
-              if begin_loc.end_pos <= pos && pos <= end_loc.begin_pos
-                # Given position is between open/close parens of args of send node
-
-                if parent && (parent.type == :block || parent.type == :numblock || parent.type == :itblock) && node.equal?(parent.children[0])
-                  send_node = parent
-                else
-                  send_node = node
-                end
-
-                last_argument_nodes = last_argument_nodes_for(argument_nodes: argument_nodes, line: line, column: column)
-                return signature_help_for(send_node, argument_nodes, last_argument_nodes, typing)
-              end
-            end
+          if opening.end_pos <= pos && pos <= closing.start_pos
+            # Given position is between open/close parens of args of the call
+            argument_nodes = argument_path(nodes, node)
+            last_argument_nodes = last_argument_nodes_for(node, argument_nodes, position: pos)
+            return signature_help_for(node, argument_nodes, last_argument_nodes, typing)
           end
         end
+
+        nil
       end
 
       def type_check!(line:, column:)
-        source = self.source.without_unrelated_defs(line: line, column: column)
         resolver = RBS::Resolver::ConstantResolver.new(builder: subtyping.factory.definition_builder)
-        pos = self.source.buffer.loc_to_pos([line, column])
+        pos = buffer.loc_to_pos([line, column])
         TypeCheckService.type_check(source: source, subtyping: subtyping, constant_resolver: resolver, cursor: pos)
       end
 
-      def last_argument_nodes_for(argument_nodes:, line:, column:)
-        last = argument_nodes.last or raise
-        return unless last.children[2]  # No arguments
-        return argument_nodes if argument_nodes.size > 1  # Cursor is on the last argument
+      # Returns the nodes from the argument of the call to the innermost node
+      #
+      # Returns an empty array if the innermost node is the call or `ArgumentsNode`, that means the cursor is not on an argument.
+      #
+      def argument_path(nodes, call_node)
+        index = nodes.index {|node| node.equal?(call_node) } or return []
+        path = nodes.take(index).reverse
+        path.shift if path.first.is_a?(AST::Ruby::ArgumentsNode)
+        path
+      end
 
-        pos = buffer.loc_to_pos([line, column])
+      # Returns the path to the last argument before the position
+      def last_argument_nodes_for(call_node, argument_nodes, position:)
+        return if call_arguments(call_node).empty?
+        return argument_nodes unless argument_nodes.empty?    # Cursor is on the last argument
 
-        while true
-          pos -= 1
-          line, column = buffer.pos_to_loc(pos)
-          nodes = source.find_nodes(line: line, column: column)
-          return unless nodes
+        opening = call_node.location.opening or raise
 
-          index = nodes.index { |n| n.type == :send || n.type == :csend }
-          return nodes[..index] if index.to_i > 0
+        while position > opening.end_pos
+          position -= 1
+          line, column = buffer.pos_to_loc(position)
+          nodes = source.find_nodes(line: line, column: column) or return
+
+          path = argument_path(nodes, call_node)
+          return path unless path.empty?
         end
+
+        nil
       end
 
       def signature_help_for(node, argument, last_argument, typing)
@@ -140,61 +136,46 @@ module Steep
         return unless method_type
         return unless method_type.type.is_a?(RBS::Types::Function)
 
-        positionals = method_type.type.required_positionals.size + method_type.type.optional_positionals.size + (method_type.type.rest_positionals ? 1 : 0) + method_type.type.trailing_positionals.size
-
-        if argument_nodes.size == 1
+        if argument_nodes.empty?
           # Cursor is not on the argument (maybe on comma after argument)
           return 0 if last_argument_nodes.nil?  # No arguments
+          argument_nodes = last_argument_nodes
+          offset = 1
+        else
+          offset = 0
+        end
 
-          case last_argument_nodes.fetch(-2).type
-          when :splat
-            method_type.type.required_positionals.size + method_type.type.optional_positionals.size + 1 if method_type.type.rest_positionals
-          when :kwargs
-            case last_argument_nodes.fetch(-3).type
-            when :pair
-              argname = last_argument_nodes.fetch(-3).children.first.children.first
-              if method_type.type.required_keywords.key?(argname)
-                positionals + method_type.type.required_keywords.keys.index(argname).to_i + 1
-              elsif method_type.type.optional_keywords.key?(argname)
-                positionals + method_type.type.required_keywords.size + method_type.type.optional_keywords.keys.index(argname).to_i + 1
-              elsif method_type.type.rest_keywords
-                positionals + method_type.type.required_keywords.size + method_type.type.optional_keywords.size
-              end
-            when :kwsplat
-              positionals + method_type.type.required_keywords.size + method_type.type.optional_keywords.size if method_type.type.rest_keywords
+        type = method_type.type
+        optionals_end = type.required_positionals.size + type.optional_positionals.size
+        positionals = optionals_end + (type.rest_positionals ? 1 : 0) + type.trailing_positionals.size
+
+        case argument = argument_nodes.fetch(0)
+        when AST::Ruby::SplatNode
+          optionals_end + offset if type.rest_positionals
+        when AST::Ruby::KeywordHashNode
+          optional_keywords_end = positionals + type.required_keywords.size + type.optional_keywords.size
+
+          case assoc = argument_nodes[1]
+          when AST::Ruby::AssocNode
+            argname = literal_type(assoc.key)&.value
+
+            if index = type.required_keywords.keys.index(argname)
+              positionals + index + offset
+            elsif index = type.optional_keywords.keys.index(argname)
+              positionals + type.required_keywords.size + index + offset
+            elsif type.rest_keywords
+              optional_keywords_end
             end
-          else
-            pos = (node.children[2...] || raise).index { |c| c.location == last_argument_nodes.fetch(-2).location }.to_i
-            if method_type.type.rest_positionals
-              [pos + 1, positionals - 1].min
-            else
-              [pos + 1, positionals].min
-            end
+          when AST::Ruby::AssocSplatNode
+            optional_keywords_end if type.rest_keywords
           end
         else
-          # Cursor is on the argument
-          case argument_nodes.fetch(-2).type
-          when :splat
-            method_type.type.required_positionals.size + method_type.type.optional_positionals.size if method_type.type.rest_positionals
-          when :kwargs
-            if argument_nodes[-3]
-              case argument_nodes.fetch(-3).type
-              when :pair
-                argname = argument_nodes.fetch(-3).children.first.children.first
-                if method_type.type.required_keywords.key?(argname)
-                  positionals + method_type.type.required_keywords.keys.index(argname).to_i
-                elsif method_type.type.optional_keywords.key?(argname)
-                  positionals + method_type.type.required_keywords.size + method_type.type.optional_keywords.keys.index(argname).to_i
-                elsif method_type.type.rest_keywords
-                  positionals + method_type.type.required_keywords.size + method_type.type.optional_keywords.size
-                end
-              when :kwsplat
-                positionals + method_type.type.required_keywords.size + method_type.type.optional_keywords.size if method_type.type.rest_keywords
-              end
-            end
+          index = call_arguments(node).index {|arg| arg.equal?(argument) }.to_i + offset
+
+          if offset == 1 && !type.rest_positionals
+            [index, positionals].min
           else
-            pos = (node.children[2...] || raise).index { |c| c.location == argument_nodes.fetch(-2).location }.to_i
-            [pos, positionals - 1].min
+            [index, positionals - 1].min
           end
         end
       end

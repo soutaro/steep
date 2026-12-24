@@ -30,8 +30,8 @@ module Steep
           include Equatable
 
           def node_type
-            case node.type
-            when :splat
+            case node
+            when AST::Ruby::SplatNode
               # `*nil` passes no arguments
               AST::Types::Union.build(types: [AST::Builtin::Array.instance_type(type), AST::Builtin.nil_type])
             else
@@ -109,8 +109,8 @@ module Steep
 
         def next()
           case
-          when node && node.type == :forwarded_args
-            # If the node is a `:forwarded_args`, abort
+          when node && node.is_a?(AST::Ruby::ForwardingArgumentsNode)
+            # If the node is `...`, abort
             nil
           when !node && param.is_a?(Interface::Function::Params::PositionalParams::Required)
             [
@@ -123,27 +123,27 @@ module Steep
             nil
           when !node && !param
             nil
-          when node && node.type != :splat && param.is_a?(Interface::Function::Params::PositionalParams::Required)
+          when node && !node.is_a?(AST::Ruby::SplatNode) && param.is_a?(Interface::Function::Params::PositionalParams::Required)
             [
               NodeParamPair.new(node: node, param: param),
               update(index: index+1, positional_params: positional_params&.tail)
             ]
-          when node && node.type != :splat && param.is_a?(Interface::Function::Params::PositionalParams::Optional)
+          when node && !node.is_a?(AST::Ruby::SplatNode) && param.is_a?(Interface::Function::Params::PositionalParams::Optional)
             [
               NodeParamPair.new(node: node, param: param),
               update(index: index+1, positional_params: positional_params&.tail)
             ]
-          when node && node.type != :splat && param.is_a?(Interface::Function::Params::PositionalParams::Rest)
+          when node && !node.is_a?(AST::Ruby::SplatNode) && param.is_a?(Interface::Function::Params::PositionalParams::Rest)
             [
               NodeParamPair.new(node: node, param: param),
               update(index: index+1)
             ]
-          when node && node.type != :splat && !param
+          when node && !node.is_a?(AST::Ruby::SplatNode) && !param
             [
               UnexpectedArg.new(node: node),
               update(index: index + 1)
             ]
-          when node && node.type == :splat
+          when node && node.is_a?(AST::Ruby::SplatNode)
             [
               SplatArg.new(node: node),
               self
@@ -236,14 +236,14 @@ module Steep
           end
 
           def key_node
-            if node.type == :pair
-              node.children[0]
+            if node.is_a?(AST::Ruby::AssocNode)
+              node.key
             end
           end
 
           def value_node
-            if node.type == :pair
-              node.children[1]
+            if node.is_a?(AST::Ruby::AssocNode)
+              node.value
             end
           end
         end
@@ -332,12 +332,13 @@ module Steep
           node = keyword_pair
 
           if node
-            case node.type
-            when :pair
-              key_node, value_node = node.children
+            case node
+            when AST::Ruby::AssocNode
+              key_node = node.key
+              value_node = node.value
 
-              if key_node.type == :sym
-                key = key_node.children[0]
+              if key_node.is_a?(AST::Ruby::SymbolNode)
+                key = key_node.unescaped.to_sym
 
                 case
                 when value_type = keyword_type(key)
@@ -390,7 +391,7 @@ module Steep
                   ]
                 end
               end
-            when :kwsplat
+            when AST::Ruby::AssocSplatNode
               [
                 SplatArg.new(node: node),
                 self
@@ -550,34 +551,34 @@ module Steep
 
       def kwargs_node
         unless keyword_params.empty?
-          arguments.find {|node| node.type == :kwargs }
+          arguments.find {|node| node.is_a?(AST::Ruby::KeywordHashNode) } #: AST::Ruby::KeywordHashNode?
         end
       end
 
       def positional_arg
         args =
           if keyword_params.empty?
-            arguments.take_while {|node| node.type != :block_pass }
+            arguments.take_while {|node| !node.is_a?(AST::Ruby::BlockArgumentNode) }
           else
-            arguments.take_while {|node| node.type != :kwargs && node.type != :block_pass }
+            arguments.take_while {|node| !node.is_a?(AST::Ruby::KeywordHashNode) && !node.is_a?(AST::Ruby::BlockArgumentNode) }
           end
 
         PositionalArgs.new(args: args, index: 0, positional_params: positional_params)
       end
 
       def forwarded_args_node
-        arguments.find {|node| node.type == :forwarded_args }
+        arguments.find {|node| node.is_a?(AST::Ruby::ForwardingArgumentsNode) }
       end
 
       def keyword_args
         KeywordArgs.new(
-          kwarg_nodes: kwargs_node&.children || [],
+          kwarg_nodes: kwargs_node&.elements || [],
           keyword_params: keyword_params
         )
       end
 
       def block_pass_arg
-        node = arguments.find {|node| node.type == :block_pass }
+        node = arguments.find {|node| node.is_a?(AST::Ruby::BlockArgumentNode) } #: AST::Ruby::BlockArgumentNode?
 
         BlockPassArg.new(node: node, block: block)
       end
@@ -696,14 +697,15 @@ module Steep
             when KeywordArgs::MissingKeyword
               missing_keywords.push(*error.keywords.to_a)
             when PositionalArgs::UnexpectedArg
-              if error.node.type == :kwargs
-                error.node.children.each do |kwarg|
-                  if kwarg.type == :pair
+              error_node = error.node
+              if error_node.is_a?(AST::Ruby::KeywordHashNode)
+                error_node.elements.each do |kwarg|
+                  if kwarg.is_a?(AST::Ruby::AssocNode)
                     diagnostics << Diagnostic::Ruby::UnexpectedKeywordArgument.new(node: kwarg, params: params)
                   end
                 end
               else
-                diagnostics << Diagnostic::Ruby::UnexpectedPositionalArgument.new(node: error.node, params: params)
+                diagnostics << Diagnostic::Ruby::UnexpectedPositionalArgument.new(node: error_node, params: params)
               end
             when PositionalArgs::MissingArg
               diagnostics << Diagnostic::Ruby::InsufficientPositionalArguments.new(node: node, params: params)

@@ -743,6 +743,36 @@ module Steep
         def multi_write_node_rights(node)
           without_type_comments { convert_all(node.rights) }
         end
+
+        # Builds the tree that has only the method definitions that have the position in it
+        #
+        # `nil` takes the place of the other method definitions. `def self.foo` is replaced with `self`.
+        #
+        class PartialBuilder < Builder
+          attr_reader :position
+
+          def initialize(buffer, position:, factory:)
+            super(buffer, factory: factory)
+            @position = position
+          end
+
+          def visit_def_node(node)
+            location = loc(node.location)
+
+            if location.start_pos <= position && position <= location.end_pos
+              super
+            else
+              # The annotations in the method definition are not for the body that has the definition
+              claim_annotations(location.start_pos, location.end_pos)
+
+              if receiver = node.receiver
+                convert(receiver)
+              else
+                NilNode.new(location: Node::Location.new(expression: location))
+              end
+            end
+          end
+        end
       end
     end
   end

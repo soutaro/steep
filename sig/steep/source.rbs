@@ -1,67 +1,66 @@
+use Steep::AST::Ruby::*
+
 module Steep
   class Source
-    extend NodeHelper
-
-    extend ModuleHelper
+    include NodeHelper
 
     attr_reader buffer: RBS::Buffer
 
     attr_reader path: Pathname
 
-    attr_reader node: Parser::AST::Node?
+    attr_reader factory: AST::Types::Factory
 
-    attr_reader mapping: Hash[Parser::AST::Node, Array[AST::Annotation::t]]
+    attr_reader node: ProgramNode
 
-    attr_reader comments: Array[Parser::Source::Comment]
+    attr_reader comments: Array[Comment]
 
     attr_reader ignores: Array[AST::Ignore::t]
 
     def initialize: (
       buffer: RBS::Buffer,
       path: Pathname,
-      node: Parser::AST::Node?,
-      mapping: Hash[Parser::AST::Node, Array[AST::Annotation::t]],
-      comments: Array[Parser::Source::Comment],
+      factory: AST::Types::Factory,
+      node: ProgramNode,
+      comments: Array[Comment],
       ignores: Array[AST::Ignore::t]
     ) -> void
 
-    class Builder < Prism::Translation::Parser::Builder
-      def string_value: (untyped token) -> untyped
-    end
-
-    def self.new_parser: () -> Prism::Translation::Parser34
-
+    # Parses the Ruby code
+    #
+    # Raises `AST::Ruby::Builder::SyntaxError` if the code has a syntax error,
+    # `AnnotationParser::SyntaxError` if an annotation has a syntax error, and `EncodingError` if the code has an invalid byte sequence.
+    #
     def self.parse: (String source_code, path: Pathname, factory: AST::Types::Factory) -> Source
 
-    def self.construct_mapping: (
-      node: Parser::AST::Node,
-      annotations: Array[AST::Annotation::t],
-      mapping: Hash[Parser::AST::Node, Array[AST::Annotation::t]],
-      ?line_range: Range[Integer]?
-    ) -> void
-
-    def self.map_child_node: (Parser::AST::Node node, ?Symbol? type, ?skip: Set[Parser::AST::Node]?) { (Parser::AST::Node) -> Parser::AST::Node } -> Parser::AST::Node
-
-    def annotations: (block: Parser::AST::Node?, factory: AST::Types::Factory, context: RBS::Resolver::context) -> AST::Annotation::Collection
-
-    def each_annotation: () { ([Parser::AST::Node, Array[AST::Annotation::t]]) -> void } -> void
-                       | () -> Enumerator[[Parser::AST::Node, Array[AST::Annotation::t]], void]
-
-    def each_block_annotation: (Parser::AST::Node) { (AST::Annotation::t) -> void } -> void
-                             | (Parser::AST::Node) -> Enumerator[AST::Annotation::t, void]
-
-    # Returns the most inner block node that may have annotations
+    # Returns the source code in UTF-8
     #
-    def find_block_node: (Array[Parser::AST::Node]) -> Parser::AST::Node?
-
-    # Yields all heredoc node and its parents under `node` (or `self.node`)
+    # The magic comment about the encoding in the source code tells the actual encoding, if the string is not valid.
     #
-    # Yields arrays, inner node first, outer node last -- `[heredoc_node, *outer_node, node]`.
-    #
-    def each_heredoc_node: (?Parser::AST::Node? node, ?Array[Parser::AST::Node] parents) { ([Array[Parser::AST::Node], Parser::Source::Map & Parser::AST::_Heredoc]) -> void } -> void
-                         | (?Parser::AST::Node? node, ?Array[Parser::AST::Node] parents) -> Enumerator[[Array[Parser::AST::Node], Parser::Source::Map & Parser::AST::_Heredoc], void]
+    def self.utf8_source: (String source_code) -> String
 
-    # Returns array of nodes that is located inside heredoc
+    # Returns the annotations given to the body of the node
+    #
+    def annotations: (block: Node, factory: AST::Types::Factory, context: RBS::Resolver::context) -> AST::Annotation::Collection
+
+    # Yields the nodes with annotations and their annotations
+    #
+    # The nodes are the ones that have the body with the annotations.
+    #
+    def each_annotation: () { ([Node, Array[AST::Annotation::t]]) -> void } -> void
+                       | () -> Enumerator[[Node, Array[AST::Annotation::t]], void]
+
+    # Returns the annotation at the position, and the node that has the body with the annotation
+    #
+    def find_annotation: (Integer position) -> [AST::Annotation::t, Node]?
+
+    # Yields all heredoc nodes and their parents under `node` (or `self.node`)
+    #
+    # Yields arrays, inner node first, outer node last -- `[heredoc_node, *outer_node, node]`, with the range of the body of the heredoc.
+    #
+    def each_heredoc_node: (?Node node, ?Array[Node] parents) { ([Array[Node], loc]) -> void } -> void
+                         | (?Node node, ?Array[Node] parents) -> Enumerator[[Array[Node], loc], void]
+
+    # Returns the node of the heredoc that has the position in its body, and its parents
     #
     # ```ruby
     # content = <<TEXT
@@ -69,16 +68,19 @@ module Steep
     # TEXT
     # ```
     #
-    # Returns arrays, inner node first, outer node last -- `[*nodes, heredoc_node]`.
+    # Returns an array, inner node first, outer node last -- `[heredoc_node, *outer_node]`.
     #
-    def find_heredoc_nodes: (Integer line, Integer column, Integer position) -> Array[Parser::AST::Node]?
+    def find_heredoc_nodes: (Integer position) -> Array[Node]?
 
     # Returns a node and it's outer nodes
     #
-    def find_nodes_loc: (Parser::AST::Node node, Integer position, Array[Parser::AST::Node] parents) -> Array[Parser::AST::Node]?
+    def find_nodes_loc: (Node node, Integer position, Array[Node] parents) -> Array[Node]?
 
-    # Returns a node and it's outer nodes
-    def find_nodes: (line: Integer, column: Integer) -> ::Array[Parser::AST::Node]?
+    # Returns the innermost node at the position, and its parents
+    #
+    # Returns `nil` if the position is before the first statement or after the last one.
+    #
+    def find_nodes: (line: Integer, column: Integer) -> Array[Node]?
 
     # Returns comment at the given position
     #
@@ -91,32 +93,16 @@ module Steep
     #               ^     => Returns the comment
     # ```
     #
-    def find_comment: (line: Integer, column: Integer) -> Parser::Source::Comment?
+    def find_comment: (line: Integer, column: Integer) -> Comment?
 
-    def self.delete_defs: (Parser::AST::Node node, Set[Parser::AST::Node] allow_list) -> Parser::AST::Node
-
+    # Returns a `Source` without the method definitions that the position is outside of
+    #
     def without_unrelated_defs: (line: Integer, column: Integer) -> Source
 
-    type type_comment = AST::Node::TypeAssertion | AST::Node::TypeApplication
+    private
 
-    def self.insert_type_node: (Parser::AST::Node node, Hash[Integer, type_comment]) -> Parser::AST::Node
-
-    # Skip type assertions on arguments
+    # Yields the statements that have annotations, with the node that has the statements as its body
     #
-    # `Data.define` and `Struct.new` are examples of methods that have type assertions on arguments.
-    #
-    def self.skip_arg_assertions: (Parser::AST::Node) -> bool
-
-    def self.adjust_location: (Parser::AST::Node) -> Parser::AST::Node
-
-    # Returns an `:assertion` node with `TypeAssertion`
-    #
-    def self.assertion_node: (Parser::AST::Node, AST::Node::TypeAssertion) -> Parser::AST::Node
-
-    def self.type_application_node: (Parser::AST::Node, AST::Node::TypeApplication) -> Parser::AST::Node
-
-    # Returns a line of `selector` of `send` node, that can be used to look up a TypeApplication comment
-    #
-    def self.sendish_node?: (Parser::AST::Node) -> Integer?
+    def each_annotated_statements: (Node node, Node owner) { ([Node, StatementsNode]) -> void } -> void
   end
 end

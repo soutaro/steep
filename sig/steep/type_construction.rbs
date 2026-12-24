@@ -1,4 +1,5 @@
 use Steep::AST::Types
+use Steep::AST::Ruby::*
 
 module Steep
   class TypeConstruction
@@ -84,7 +85,7 @@ module Steep
     #
     def no_subtyping?: (sub_type: AST::Types::t, super_type: AST::Types::t, ?constraints: Subtyping::Constraints) -> Subtyping::Result::t?
 
-    def for_new_method: (Symbol method_name, Parser::AST::Node node, args: Array[Parser::AST::Node], self_type: untyped, definition: RBS::Definition?) -> TypeConstruction
+    def for_new_method: (Symbol method_name, DefNode node, self_type: AST::Types::t, definition: RBS::Definition?) -> TypeConstruction
 
     # Returns the types that `instance` and `class` types are resolved to in a method whose `self` is `self_type`
     #
@@ -92,21 +93,21 @@ module Steep
     #
     def method_instance_and_class_types: (AST::Types::t? self_type) -> [AST::Types::t, AST::Types::t]
 
-    def with_method_constr: (untyped method_name, untyped node, args: untyped, self_type: untyped, definition: untyped) { (untyped) -> untyped } -> untyped
+    def with_method_constr: [T] (Symbol method_name, DefNode node, self_type: AST::Types::t, definition: RBS::Definition?) { (TypeConstruction) -> T } -> T
 
-    def implement_module: (module_name: RBS::TypeName, annotations: AST::Annotation::Collection, ?super_name: RBS::TypeName?) -> AST::Annotation::Implements::Module?
+    def implement_module: (module_name: RBS::TypeName?, annotations: AST::Annotation::Collection, ?super_name: RBS::TypeName?) -> AST::Annotation::Implements::Module?
 
     def default_module_context: (AST::Annotation::Implements::Module? implement_module_name, nesting: RBS::Resolver::context) -> TypeInference::Context::ModuleContext
 
-    def for_module: (untyped node, untyped new_module_name) -> TypeConstruction
+    def for_module: (ModuleNode node, RBS::TypeName? new_module_name) -> TypeConstruction
 
-    def with_module_constr: [T] (untyped node, untyped module_name) { (TypeConstruction) -> T } -> T
+    def with_module_constr: [T] (ModuleNode node, RBS::TypeName? module_name) { (TypeConstruction) -> T } -> T
 
-    def for_class: (untyped node, untyped new_class_name, untyped super_class_name) -> TypeConstruction
+    def for_class: (ClassNode node, RBS::TypeName? new_class_name, RBS::TypeName? super_class_name) -> TypeConstruction
 
-    def with_class_constr: [T] (Parser::AST::Node node, untyped new_class_name, untyped super_class_name) { (TypeConstruction) -> T } -> T
+    def with_class_constr: [T] (ClassNode node, RBS::TypeName? new_class_name, RBS::TypeName? super_class_name) { (TypeConstruction) -> T } -> T
 
-    def with_sclass_constr: [A] (Parser::AST::Node node, AST::Types::t `type`) { (TypeConstruction?) -> A } -> A
+    def with_sclass_constr: [A] (SingletonClassNode node, AST::Types::t `type`) { (TypeConstruction?) -> A } -> A
 
     # Returns one-level _meta_ type from given type
     #
@@ -116,33 +117,97 @@ module Steep
     #
     def meta_type: (AST::Types::t) -> AST::Types::t?
 
-    def for_sclass: (Parser::AST::Node node, AST::Types::t `type`) -> TypeConstruction?
+    def for_sclass: (SingletonClassNode node, AST::Types::t `type`) -> TypeConstruction?
 
-    def for_branch: (Parser::AST::Node node, ?break_context: TypeInference::Context::BreakContext?) -> TypeConstruction
+    # Returns the construction for a branch, with the annotations given to the body of the node
+    #
+    def for_branch: (Node node, ?break_context: TypeInference::Context::BreakContext?) -> TypeConstruction
 
-    def add_typing: (Parser::AST::Node node, type: AST::Types::t, ?constr: TypeConstruction) -> Pair
+    def add_typing: (Node node, type: AST::Types::t, ?constr: TypeConstruction) -> Pair
 
     def add_call: (untyped call) -> untyped
 
-    def synthesize: (Parser::AST::Node node, ?hint: AST::Types::t?, ?condition: bool) -> Pair
+    def synthesize: (Node node, ?hint: AST::Types::t?, ?condition: bool) -> Pair
 
-    def check: (Parser::AST::Node node, AST::Types::t `type`, ?constraints: Subtyping::Constraints) { (AST::Types::t, AST::Types::t, Subtyping::Result::t) -> void } -> Pair
+    def check: (Node node, AST::Types::t `type`, ?constraints: Subtyping::Constraints) { (AST::Types::t, AST::Types::t, Subtyping::Result::t) -> void } -> Pair
 
-    def masgn_lhs?: (untyped lhs) -> untyped
+    # Type checks `begin` ... `end`, or the body of a definition or a block that has `rescue` or `ensure` clauses
+    #
+    def type_begin: (BeginNode node, hint: AST::Types::t?, condition: bool) -> Pair
 
-    def lvasgn: (Parser::AST::Node node, AST::Types::t) -> Pair
+    # Type checks the statements of `BeginNode` with `rescue` and `else` clauses, without `ensure` clause
+    #
+    def type_rescue: (BeginNode node, hint: AST::Types::t?, condition: bool) -> Pair
 
-    def ivasgn: (Parser::AST::Node node, AST::Types::t rhs_type) -> Pair
+    # Returns the location to report that the branch of `if` or `unless` is unreachable
+    #
+    # `condition` is `true` for the branch when the condition is truthy.
+    #
+    def branch_location: (IfNode | UnlessNode node, bool condition) -> loc
 
-    def gvasgn: (Parser::AST::Node node, AST::Types::t rhs_type) -> Pair
+    # Returns the location of `else` or `elsif`
+    #
+    def else_location: (Node? clause) -> loc?
 
-    def type_masgn: (Parser::AST::Node node) -> Pair
+    # The nodes of `foo += bar`
+    type operator_write_node = LocalVariableOperatorWriteNode | InstanceVariableOperatorWriteNode | ClassVariableOperatorWriteNode | GlobalVariableOperatorWriteNode
+                             | CallOperatorWriteNode | IndexOperatorWriteNode
 
-    def type_masgn_type: (Parser::AST::Node mlhs_node, AST::Types::t? rhs_type, masgn: TypeInference::MultipleAssignment, optional: bool) -> TypeConstruction?
+    # The nodes of `foo.bar ||= baz` and `foo[bar] ||= baz`
+    type logical_call_write_node = CallOrWriteNode | CallAndWriteNode | IndexOrWriteNode | IndexAndWriteNode
 
-    def constant_typename: (Parser::AST::Node parent, Symbol name) -> RBS::TypeName?
+    # The nodes of the assignments with an operator that call a method to read and write the value
+    type call_write_node = CallOperatorWriteNode | IndexOperatorWriteNode | logical_call_write_node
 
-    # Synthesize a constant declaration -- :cdecl, :class, or :module
+    # Returns the assignment that an operator assignment is equivalent to: `a = a + b` for `a += b`
+    #
+    # Returns `nil` if the operator assignment is not supported.
+    #
+    def expand_operator_write_node: (operator_write_node node) -> Node?
+
+    # Returns `a.b || a.b = c` for `a.b ||= c`, and `a.b && a.b = c` for `a.b &&= c`
+    #
+    # Returns `nil` if the assignment is not supported.
+    #
+    def expand_logical_write_node: (logical_call_write_node node) -> (OrNode | AndNode | nil)
+
+    # Returns the call of the binary operator of an operator assignment: `a + b` for `a += b`
+    #
+    def operator_call_node: (operator_write_node node, Node receiver) -> CallNode
+
+    # Returns the call that reads the value for an assignment with an operator: `a.b` for `a.b += c`, and `a[b]` for `a[b] += c`
+    #
+    def read_call_node: (call_write_node node) -> CallNode
+
+    # Returns the call that writes the value for an assignment with an operator: `a.b = c` for `a.b`, and `a[b] = c` for `a[b]`
+    #
+    def write_call_node: (call_write_node node, CallNode read_node, Node value, loc operator) -> CallNode
+
+    # Returns the name of the method if the node is a call of `#method`, like `method(:foo)`
+    #
+    def method_object_name: (CallNode) -> Symbol?
+
+    # The nodes that assign to a local variable
+    type local_variable_assignment_node = LocalVariableWriteNode | LocalVariableTargetNode | LocalVariableOrWriteNode | LocalVariableAndWriteNode
+                                        | RequiredParameterNode | RequiredKeywordParameterNode
+
+    def lvasgn: (local_variable_assignment_node node, AST::Types::t) -> Pair
+
+    # The nodes that assign to an instance variable
+    type instance_variable_assignment_node = InstanceVariableWriteNode | InstanceVariableTargetNode | InstanceVariableOrWriteNode | InstanceVariableAndWriteNode
+
+    def ivasgn: (instance_variable_assignment_node node, AST::Types::t rhs_type) -> Pair
+
+    # The nodes that assign to a global variable
+    type global_variable_assignment_node = GlobalVariableWriteNode | GlobalVariableTargetNode | GlobalVariableOrWriteNode | GlobalVariableAndWriteNode
+
+    def gvasgn: (global_variable_assignment_node node, AST::Types::t rhs_type) -> Pair
+
+    def type_masgn: (MultiWriteNode node) -> Pair
+
+    def type_masgn_type: (NodeHelper::multiple_target_node mlhs_node, AST::Types::t? rhs_type, masgn: TypeInference::MultipleAssignment, optional: bool) -> TypeConstruction?
+
+    # Synthesize a constant declaration -- an assignment to a constant, `class`, or `module`
     #
     # * `node` is the node that references a constant
     # * `parent_node` is the parent (namespace) of a constant reference
@@ -156,7 +221,7 @@ module Steep
     # * TypeConstruction instance after the evaluation
     # * The full name of the constant
     #
-    def synthesize_constant_decl: (Parser::AST::Node? node, Parser::AST::Node? parent_node, Symbol constant_name) ?{ () -> void } -> [AST::Types::t, TypeConstruction, RBS::TypeName?]
+    def synthesize_constant_decl: (Node? node, ModuleHelper::constant_parent parent_node, Symbol constant_name) ?{ () -> void } -> [AST::Types::t, TypeConstruction, RBS::TypeName?]
 
     # Synthesize a constant reference
     #
@@ -172,33 +237,36 @@ module Steep
     # * TypeConstruction instance after the evaluation
     # * The full name of the constant
     #
-    def synthesize_constant: (Parser::AST::Node? node, Parser::AST::Node? parent_node, Symbol constant_name) ?{ () -> void } -> [AST::Types::t, TypeConstruction, RBS::TypeName?]
+    def synthesize_constant: (Node? node, ModuleHelper::constant_parent parent_node, Symbol constant_name) ?{ () -> void } -> [AST::Types::t, TypeConstruction, RBS::TypeName?]
 
     # Returns a proc type if given type is a two clause union with the proc type and `nil`
     #
     def optional_proc?: (AST::Types::t) -> AST::Types::Proc?
 
-    def type_lambda: (Parser::AST::Node & Parser::AST::_BlockNode node, params_node: Parser::AST::Node, body_node: Parser::AST::Node?, type_hint: AST::Types::t?) -> Pair
+    # The block of a proc: a lambda literal, or the block given to `#lambda` or `Proc.new`
+    type block_node = BlockNode | LambdaNode
 
-    def synthesize_children: (Parser::AST::Node node, ?skips: Array[Parser::AST::Node?]) -> TypeConstruction
-
-    # Synthesize `:send`, `:csend`, `:block`, and `:numblock` node
+    # * `node` is the node of the whole expression
+    # * `block` is the `LambdaNode`, or the block given to `#lambda` method
     #
-    def synthesize_sendish: (Parser::AST::Node sendish, hint: AST::Types::t?, tapp: AST::Node::TypeApplication?) -> Pair
+    def type_lambda: (Node node, block: block_node, type_hint: AST::Types::t?) -> Pair
+
+    def synthesize_children: (Node node, ?skips: Enumerable[Node?]) -> TypeConstruction
+
+    # Synthesize a method call and a lambda literal
+    #
+    def synthesize_sendish: (NodeHelper::call_node | LambdaNode node, hint: AST::Types::t?, tapp: TypeApplicationNode?) -> Pair
 
     # The entrypoint to type check method calls, which may be with blocks
     #
-    # * `send_node` can be `:send`, `:super`, or `:zsuper`
-    # * `node` can be `:send`, `:block`, `:super`, or `:zsuper`
+    # * `block` is the block given to the method call, `nil` if the method call has a block argument like `&block`
     # * Specify `unwrap` keyword `true` to type check safe-navigation-operator, that unwraps the type of receiver automatically and make the return type optional
     #
     def type_send: (
-      Parser::AST::Node node,
-      send_node: Parser::AST::Node,
-      block_params: Parser::AST::Node?,
-      block_body: Parser::AST::Node?,
+      NodeHelper::call_node node,
+      block: BlockNode?,
       ?unwrap: bool,
-      tapp: AST::Node::TypeApplication?,
+      tapp: TypeApplicationNode?,
       hint: Types::t?
     ) -> Pair
 
@@ -208,15 +276,14 @@ module Steep
     # * It receives `arguments` keyword, that is an array of argument nodes
     #
     def type_send_interface: (
-      Parser::AST::Node node,
+      NodeHelper::call_node node,
       interface: Interface::Shape,
-      receiver: Parser::AST::Node?,
+      receiver: Node?,
       receiver_type: AST::Types::t,
       method_name: Symbol,
-      arguments: Array[Parser::AST::Node],
-      block_params: Parser::AST::Node?,
-      block_body: Parser::AST::Node?,
-      tapp: AST::Node::TypeApplication?,
+      arguments: Array[Node],
+      block: BlockNode?,
+      tapp: TypeApplicationNode?,
       hint: Types::t?
     ) -> Pair
 
@@ -227,14 +294,13 @@ module Steep
     #   * It means the type checker can report only *no suitable overload detected for this args* 😫
     #
     def type_method_call: (
-      Parser::AST::Node node,
+      NodeHelper::call_node node,
       method_name: Symbol,
       receiver_type: AST::Types::t,
       method: Interface::Shape::Entry,
-      arguments: Array[Parser::AST::Node],
-      block_params: Parser::AST::Node?,
-      block_body: Parser::AST::Node?,
-      tapp: AST::Node::TypeApplication?,
+      arguments: Array[Node],
+      block: BlockNode?,
+      tapp: TypeApplicationNode?,
       hint: Types::t?
     ) -> [TypeInference::MethodCall::t, TypeConstruction]?
 
@@ -243,14 +309,13 @@ module Steep
     # * `receiver_type` and `method_name` are only used for error reporting
     #
     def try_method_type: (
-      Parser::AST::Node node,
+      NodeHelper::call_node node,
       receiver_type: AST::Types::t,
       method_name: Symbol,
       method_overload: Interface::Shape::MethodOverload,
-      arguments: Array[Parser::AST::Node],
-      block_params: Parser::AST::Node?,
-      block_body: Parser::AST::Node?,
-      tapp: AST::Node::TypeApplication?,
+      arguments: Array[Node],
+      block: BlockNode?,
+      tapp: TypeApplicationNode?,
       hint: Types::t?
     ) -> [TypeInference::MethodCall::t, TypeConstruction]
 
@@ -259,13 +324,12 @@ module Steep
     # * Returns `nil` if the `method_type` object is not associated to a method with custom typing rules
     #
     def try_special_method: (
-      Parser::AST::Node node,
+      NodeHelper::call_node node,
       receiver_type: AST::Types::t,
       method_name: Symbol,
       method_overload: Interface::Shape::MethodOverload,
-      arguments: Array[Parser::AST::Node],
-      block_params: Parser::AST::Node?,
-      block_body: Parser::AST::Node?,
+      arguments: Array[Node],
+      block: BlockNode?,
       hint: Types::t?
     ) -> [TypeInference::MethodCall::t, TypeConstruction]?
 
@@ -292,8 +356,15 @@ module Steep
     def with_child_typing: [A] () { (TypeConstruction) -> A } -> A
                          | () -> TypeConstruction
 
-    # Bypass :splat and :kwsplat
-    def bypass_splat: (untyped node) { (untyped) -> untyped } -> untyped
+    # Yields the value of `SplatNode` and `AssocSplatNode`, or the node itself
+    #
+    # Yields nothing if the node is an anonymous splat.
+    #
+    def bypass_splat: (Node node) { (Node) -> Pair } -> Pair
+
+    # Type checks `*` and `**` that pass the anonymous parameters of the method
+    #
+    def anonymous_splat: (Node node) -> Pair
 
     # Solve a constraint in the block and return a substitution if succeeds.
     #
@@ -302,7 +373,7 @@ module Steep
     #
     def apply_solution: (
         Array[Diagnostic::Ruby::Base] errors,
-        node: Parser::AST::Node,
+        node: Node,
         method_type: Interface::MethodType
       ) {
         () -> Interface::Substitution
@@ -322,13 +393,13 @@ module Steep
     #
     # See `NodeHelper#each_jump_node` for the nodes in the nested blocks and loops.
     #
-    def jump_values: (Parser::AST::Node? body, :break | :next `type`) -> Array[[Parser::AST::Node, AST::Types::t]]
+    def jump_values: (Node body, singleton(BreakNode) | singleton(NextNode) node_class) -> Array[[Node, AST::Types::t]]
 
     # Returns the type of a loop of given body: `result_type`, or the values of `break` in the body
     #
     # `result_type` is the type the loop evaluates to without `break`: `nil` for `while` and `until`, and the collection for `for`.
     #
-    def loop_type: (AST::Types::t result_type, Parser::AST::Node? body) -> AST::Types::t
+    def loop_type: (AST::Types::t result_type, Node body) -> AST::Types::t
 
     def eliminate_vars: (untyped `type`, untyped variables, ?to: untyped) -> untyped
 
@@ -346,19 +417,19 @@ module Steep
 
     # Type check arguments without known method type
     #
-    # This handles `:splat` nodes and `:kwargs` node that appears as an argument.
+    # This handles `SplatNode` and `KeywordHashNode` that appear as an argument.
     #
-    def type_check_untyped_args: (Array[Parser::AST::Node] arguments) -> TypeConstruction
+    def type_check_untyped_args: (Array[Node] arguments) -> TypeConstruction
 
-    def type_check_argument: (Parser::AST::Node node, type: AST::Types::t, constraints: Subtyping::Constraints, errors: Array[Diagnostic::Ruby::Base], ?report_node: Parser::AST::Node) -> Pair
+    def type_check_argument: (Node node, type: AST::Types::t, constraints: Subtyping::Constraints, errors: Array[Diagnostic::Ruby::Base], ?report_node: Node) -> Pair
 
-    def type_block_without_hint: (node: Parser::AST::Node & Parser::AST::_BlockNode, block_annotations: AST::Annotation::Collection, block_params: TypeInference::BlockParams?, block_body: Parser::AST::Node?) ?{ (Diagnostic::Ruby::Base) -> void } -> void
+    def type_block_without_hint: (block: BlockNode) ?{ (Diagnostic::Ruby::Base) -> void } -> void
 
     def set_up_block_mlhs_params_env: (
-      Parser::AST::Node mlhs_node,
+      MultiTargetNode mlhs_node,
       AST::Types::t type,
       Hash[Symbol?, AST::Types::t]
-    ) { (Parser::AST::Node error_mlhs_node, AST::Types::t type) -> void } -> void
+    ) { (MultiTargetNode error_mlhs_node, AST::Types::t type) -> void } -> void
 
     # Returns a Pair of
     #
@@ -376,7 +447,7 @@ module Steep
     # * `node_type_hint` Type hint of block call node, which is the type hint of `break` values
     #
     def for_block: (
-        Parser::AST::Node? body_node,
+        NodeHelper::body_node body_node,
         block_params: TypeInference::BlockParams,
         block_param_hint: Interface::Function::Params?,
         block_next_type: AST::Types::t?,
@@ -395,9 +466,9 @@ module Steep
     # The constructor can be safely discarded because it cannot change anything outer than block.
     #
     def synthesize_block: (
-      node: Parser::AST::Node & Parser::AST::_BlockNode,
+      node: block_node,
       block_type_hint: AST::Types::t?,
-      block_body: Parser::AST::Node?,
+      block_body: NodeHelper::body_node,
       ?next_type: AST::Types::t?,
       ?constraints: Subtyping::Constraints
     ) -> AST::Types::t
@@ -427,15 +498,15 @@ module Steep
     #
     def union_of_tuple_to_tuple_of_union: (AST::Types::Union) -> AST::Types::Tuple?
 
-    def validate_method_definitions: (Parser::AST::Node node, AST::Annotation::Implements::Module module_name) -> void
+    def validate_method_definitions: (ClassNode | ModuleNode node, AST::Annotation::Implements::Module module_name) -> void
 
-    def fallback_to_any: (Parser::AST::Node node) ?{ () -> Diagnostic::Ruby::Base } -> Pair
+    def fallback_to_any: (Node node) ?{ () -> Diagnostic::Ruby::Base } -> Pair
 
     # Returns `true` if the given `node` is a `class` or `module` declaration that only contains module/class definitions
     #
-    def namespace_module?: (Parser::AST::Node node) -> bool
+    def namespace_module?: (ClassNode | ModuleNode node) -> bool
 
-    def type_any_rec: (Parser::AST::Node node, ?only_children: bool) -> Pair
+    def type_any_rec: (Node node, ?only_children: bool) -> Pair
 
     def unwrap: (AST::Types::t `type`) -> AST::Types::t
 
@@ -466,7 +537,11 @@ module Steep
     # * Try `#try_tuple_type` if applicable, or
     # * Run the normal `#synthesize` else
     #
-    def try_tuple_type!: (Parser::AST::Node node, ?hint: AST::Types::t?) -> Pair
+    def try_tuple_type!: (Node node, ?hint: AST::Types::t?) -> Pair
+
+    # Returns the type of the value given to the splat operator
+    #
+    def try_splat_tuple_type: (SplatNode splat_node, ?hint: AST::Types::t?) -> Pair
 
     # Try to give `array_node` a tuple type
     #
@@ -485,7 +560,7 @@ module Steep
     # Note that `typing` will be updated even when it returns `nil`.
     # You probably should try `with_new_typing` to make the result _atomic_.
     #
-    def try_tuple_type: (Parser::AST::Node array_node, AST::Types::Tuple? hint) -> Pair?
+    def try_tuple_type: (ArrayNode array_node, AST::Types::Tuple? hint) -> Pair?
 
     # Try to convert an object of `type` with zero-arity method `method`.
     #
@@ -520,7 +595,7 @@ module Steep
 
     # Give an array node a type with hint
     #
-    def try_array_type: (Parser::AST::Node node, AST::Types::Name::Instance? hint) -> Pair
+    def try_array_type: (ArrayNode node, AST::Types::Name::Instance? hint) -> Pair
 
     # Returns a record type if `hash_node` can have a record type.
     #
@@ -529,7 +604,7 @@ module Steep
     #
     # Returns `nil` when the `hash_node` cannot have a record type.
     #
-    def type_hash_record: (Parser::AST::Node hash_node, AST::Types::Record? record_type) -> Pair?
+    def type_hash_record: (HashNode | KeywordHashNode hash_node, AST::Types::Record? record_type) -> Pair?
 
     # Give hash_node a type based on hint.
     #
@@ -537,7 +612,7 @@ module Steep
     # * When hint is union type, it tries recursively with the union cases.
     # * Otherwise, it tries to be a hash instance.
     #
-    def type_hash: (Parser::AST::Node hash_node, hint: AST::Types::t?) -> Pair
+    def type_hash: (HashNode | KeywordHashNode hash_node, hint: AST::Types::t?) -> Pair
 
     # Yield each member included in `types` and returns the first one where the type `<:` hint
     #
@@ -566,7 +641,7 @@ module Steep
     # * The `receiver` is _pure_, and
     # * All of the arguments are _pure_
     #
-    def pure_send?: (TypeInference::MethodCall::Typed call, Parser::AST::Node? receiver, Array[Parser::AST::Node] arguments) -> bool
+    def pure_send?: (TypeInference::MethodCall::Typed call, Node? receiver, Array[Node] arguments) -> bool
 
     def deprecated_send?: (TypeInference::MethodCall::Typed call) -> [RBS::AST::Annotation, String?]?
 
@@ -577,9 +652,9 @@ module Steep
     def instance_type: (AST::Types::t) -> AST::Types::t?
 
     # Check if the global variable is deprecated and report diagnostic if so
-    def check_deprecation_global: (Symbol name, Parser::AST::Node, Parser::Source::Range) -> void
+    def check_deprecation_global: (Symbol name, Node, loc) -> void
 
     # Check if the constant is deprecated and report diagnostic if so
-    def check_deprecation_constant: (RBS::TypeName, Parser::AST::Node, Parser::Source::Range) -> void
+    def check_deprecation_constant: (RBS::TypeName, Node, loc) -> void
   end
 end

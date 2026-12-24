@@ -219,8 +219,8 @@
         line: 65
         character: 14
     severity: ERROR
-    message: Method `foo` is called on `untyped` receiver
-    code: Ruby::UntypedReceiver
+    message: Type `(::Integer | nil)` does not have method `foo`
+    code: Ruby::NoMethod
   - range:
       start:
         line: 68

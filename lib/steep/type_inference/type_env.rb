@@ -33,7 +33,7 @@ module Steep
 
         pure_method_calls.each do |node, pair|
           call, type = pair
-          array << "`#{node.loc.expression.source.lines[0]}`: #{type || call.return_type}"
+          array << "`#{node.location.expression.source.lines[0]}`: #{type || call.return_type}"
         end
 
         "{ #{array.join(", ")} }"
@@ -47,7 +47,7 @@ module Steep
         @constant_types = constant_types
         @pure_method_calls = pure_method_calls
 
-        @pure_node_descendants = {}
+        @pure_node_dependencies = {}
       end
 
       def update(local_variable_types: self.local_variable_types, instance_variable_types: self.instance_variable_types, global_types: self.global_types, constant_types: self.constant_types, pure_method_calls: self.pure_method_calls)
@@ -91,11 +91,10 @@ module Steep
           else
             raise "Unexpected variable name: #{name}"
           end
-        when Parser::AST::Node
-          case name.type
-          when :lvar
-            self[name.children[0]]
-          when :send
+        when AST::Ruby::LocalVariableReadNode, AST::Ruby::ItLocalVariableReadNode
+          self[local_variable_name(name) || raise]
+        when AST::Ruby::CallNode
+          unless name.safe_navigation?
             if (call, type = pure_method_calls[name])
               type || call.return_type
             end
@@ -115,7 +114,7 @@ module Steep
           local_variable_name!(name)
 
           local_variable_types[name] = [new_type, enforced_type(name)]
-          invalidated_nodes.merge(invalidated_pure_nodes(::Parser::AST::Node.new(:lvar, [name])))
+          invalidated_nodes.merge(invalidated_pure_nodes(name))
         end
 
         invalidation = pure_node_invalidation(invalidated_nodes)
@@ -130,7 +129,7 @@ module Steep
         local_variable_name!(name)
         merge(
           local_variable_types: { name => [enforced_type || var_type, enforced_type] },
-          pure_method_calls: pure_node_invalidation(invalidated_pure_nodes(::Parser::AST::Node.new(:lvar, [name])))
+          pure_method_calls: pure_node_invalidation(invalidated_pure_nodes(name))
         )
       end
 
@@ -144,7 +143,7 @@ module Steep
 
         invalidated_nodes = Set.new(pure_call_types.each_key)
         local_variable_types.each_key do |name|
-          invalidated_nodes.merge(invalidated_pure_nodes(Parser::AST::Node.new(:lvar, [name])))
+          invalidated_nodes.merge(invalidated_pure_nodes(name))
         end
 
         pure_call_updates = pure_node_invalidation(invalidated_nodes)
@@ -165,7 +164,7 @@ module Steep
           local_variable_updates[name] = [type, enforced_type(name)]
         end
 
-        pure_call_updates = {} #: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+        pure_call_updates = {} #: Hash[AST::Ruby::Node, [MethodCall::Typed, AST::Types::t?]]
         pure_call_types.each do |node, type|
           call, _ = pure_method_calls.fetch(node)
           pure_call_updates[node] = [call, type]
@@ -261,7 +260,7 @@ module Steep
           .map {|env| Set.new(env.pure_method_calls.each_key) }
           .inject {|s1, s2| s1.intersection(s2) } || Set[]
 
-        pure_call_updates = common_pure_nodes.each_with_object({}) do |node, hash| #$ Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t]]
+        pure_call_updates = common_pure_nodes.each_with_object({}) do |node, hash| #$ Hash[AST::Ruby::Node, [MethodCall::Typed, AST::Types::t]]
           pairs = envs.map {|env| env.pure_method_calls.fetch(node) }
           refined_type = AST::Types::Union.build(types: pairs.map {|call, type| type || call.return_type })
 
@@ -300,8 +299,13 @@ module Steep
         merge(pure_method_calls: pure_node_invalidation(invalidated_pure_nodes(node)))
       end
 
+      # Invalidates the pure method calls that depend on `self`
+      def invalidate_self
+        merge(pure_method_calls: pure_node_invalidation(invalidated_pure_nodes(:self)))
+      end
+
       def pure_node_invalidation(invalidated_nodes)
-        # @type var invalidation: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+        # @type var invalidation: Hash[AST::Ruby::Node, [MethodCall::Typed, AST::Types::t?]]
         invalidation = {}
 
         invalidated_nodes.each do |node|
@@ -313,17 +317,28 @@ module Steep
         invalidation
       end
 
-      def invalidated_pure_nodes(invalidated_node)
+      # Returns the pure method calls that depend on `invalidated`, a node, the name of a local variable, or `:self`
+      def invalidated_pure_nodes(invalidated)
+        invalidated = pure_node_dependency(invalidated) unless invalidated.is_a?(Symbol)
         invalidated_nodes = Set[]
 
         pure_method_calls.each_key do |pure_node|
-          descendants = @pure_node_descendants[pure_node] ||= each_descendant_node(pure_node).to_set
-          if descendants.member?(invalidated_node)
+          dependencies = @pure_node_dependencies[pure_node] ||= each_descendant_node(pure_node).map {|node| pure_node_dependency(node) }.to_set
+          if dependencies.member?(invalidated)
             invalidated_nodes << pure_node
           end
         end
 
         invalidated_nodes
+      end
+
+      # Returns the name if the node is a local variable, `:self` if it is `self`, or the node itself
+      def pure_node_dependency(node)
+        if node.is_a?(AST::Ruby::SelfNode)
+          :self
+        else
+          local_variable_name(node) || node
+        end
       end
 
       def local_variable_name?(name)
