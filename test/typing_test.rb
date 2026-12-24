@@ -49,7 +49,7 @@ class TypingTest < Minitest::Test
 
   def test_new_child_with_save
     source = parse_ruby("123 + 456")
-    node = source.node
+    node = dig(source.node, 0)
 
     typing = Steep::Typing.new(source: source, root_context: context, cursor: nil)
 
@@ -60,20 +60,20 @@ class TypingTest < Minitest::Test
     typing.new_child() do |typing_|
       assert_equal type, typing.type_of(node: node)
 
-      typing_.add_typing(node.children[0], type, context)
-      typing_.add_typing(node.children[1], type, context)
+      typing_.add_typing(dig(node, :receiver), type, context)
+      typing_.add_typing(dig(node, :arguments, 0), type, context)
 
       typing_.save!
     end
 
     assert_equal type, typing.type_of(node: node)
-    assert_equal type, typing.type_of(node: node.children[0])
-    assert_equal type, typing.type_of(node: node.children[1])
+    assert_equal type, typing.type_of(node: dig(node, :receiver))
+    assert_equal type, typing.type_of(node: dig(node, :arguments, 0))
   end
 
   def test_new_child_without_save
     source = parse_ruby("123 + 456")
-    node = source.node
+    node = dig(source.node, 0)
 
     typing = Steep::Typing.new(source: source, root_context: context, cursor: nil)
 
@@ -84,18 +84,18 @@ class TypingTest < Minitest::Test
     typing.new_child() do |typing_|
       assert_equal type, typing.type_of(node: node)
 
-      typing_.add_typing(node.children[0], type, context)
-      typing_.add_typing(node.children[1], type, context)
+      typing_.add_typing(dig(node, :receiver), type, context)
+      typing_.add_typing(dig(node, :arguments, 0), type, context)
     end
 
     assert_equal type, typing.type_of(node: node)
-    assert_raises { typing.type_of(node: node.children[0]) }
-    assert_raises { typing.type_of(node: node.children[1]) }
+    assert_raises { typing.type_of(node: dig(node, :receiver)) }
+    assert_raises { typing.type_of(node: dig(node, :arguments, 0)) }
   end
 
   def test_new_child_check
     source = parse_ruby("123 + 456")
-    node = source.node
+    node = dig(source.node, 0)
 
     typing = Steep::Typing.new(source: source, root_context: context, cursor: nil)
 
@@ -104,9 +104,9 @@ class TypingTest < Minitest::Test
     typing.add_typing(node, type, context)
 
     child1 = typing.new_child()
-    child1.add_typing(node.children[0], type, context)
+    child1.add_typing(dig(node, :receiver), type, context)
 
-    typing.add_typing(node.children[1], type, context)
+    typing.add_typing(dig(node, :arguments, 0), type, context)
 
     assert_raises do
       child1.save!
@@ -115,17 +115,17 @@ class TypingTest < Minitest::Test
 
   def test_new_child_check2
     source = parse_ruby("123 + 456")
-    node = source.node
+    node = dig(source.node, 0)
 
     typing = Steep::Typing.new(source: source, root_context: context, cursor: nil)
 
     type = parse_type("::String")
 
     child1 = typing.new_child()
-    child1.add_typing(node.children[0], type, context)
+    child1.add_typing(dig(node, :receiver), type, context)
 
     child2 = typing.new_child()
-    child2.add_typing(node.children[1], type, context)
+    child2.add_typing(dig(node, :arguments, 0), type, context)
 
     child1.save!
 

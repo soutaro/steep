@@ -1,6 +1,7 @@
 require_relative "test_helper"
 
 class SourceTest < Minitest::Test
+  AST = Steep::AST
   A = Steep::AST::Annotation
   T = Steep::AST::Types
   Namespace = RBS::Namespace
@@ -71,7 +72,7 @@ Foo::Bar.new
 
       # class
 
-      source.annotations(block: dig(source.node, 0, 1),
+      source.annotations(block: dig(source.node, 0, :body, 0),
                          factory: factory,
                          context: [nil, RBS::TypeName.parse("::Foo::Bar")]).yield_self do |annotations|
         assert_equal 5, annotations.size
@@ -81,7 +82,7 @@ Foo::Bar.new
       end
 
       # def
-      source.annotations(block: dig(source.node, 0, 1, 2, 0),
+      source.annotations(block: dig(source.node, 0, :body, 0, :body, 0),
                          factory: factory,
                          context: [nil, RBS::TypeName.parse("::Foo::Bar")]).yield_self do |annotations|
         assert_equal 2, annotations.size
@@ -90,7 +91,7 @@ Foo::Bar.new
       end
 
       # block
-      source.annotations(block: dig(source.node, 0, 1, 2, 0, 2),
+      source.annotations(block: dig(source.node, 0, :body, 0, :body, 0, :body, 0, :block),
                          factory: factory,
                          context: [nil, RBS::TypeName.parse("::Foo::Bar")]).yield_self do |annotations|
         assert_equal 2, annotations.size
@@ -113,19 +114,19 @@ end
       EOF
       source = Steep::Source.parse(code, path: Pathname("foo.rb"), factory: factory)
 
-      source.node.yield_self do |node|
+      dig(source.node, 0).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
       end
 
-      source.node.children[1].yield_self do |node|
+      dig(source.node, 0, :statements).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         refute_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
       end
 
-      source.node.children[2].yield_self do |node|
+      dig(source.node, 0, :subsequent).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         refute_nil annotations.var_type(lvar: :y)
@@ -145,19 +146,19 @@ else
 end
       EOF
 
-      source.node.yield_self do |node|
+      dig(source.node, 0).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
       end
 
-      source.node.children[1].yield_self do |node|
+      dig(source.node, 0, :else_clause).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         refute_nil annotations.var_type(lvar: :y)
       end
 
-      source.node.children[2].yield_self do |node|
+      dig(source.node, 0, :statements).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         refute_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
@@ -177,19 +178,19 @@ elsif bar
 end
       EOF
 
-      source.node.yield_self do |node|
+      dig(source.node, 0).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
       end
 
-      dig(source.node, 1).yield_self do |node|
+      dig(source.node, 0, :statements).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         refute_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
       end
 
-      dig(source.node, 2, 1).yield_self do |node|
+      dig(source.node, 0, :subsequent, :statements).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         refute_nil annotations.var_type(lvar: :y)
@@ -226,12 +227,12 @@ while foo
   x.foo
 end
       EOF
-      source.node.yield_self do |node|
+      dig(source.node, 0, :predicate).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
       end
 
-      source.node.children[1].yield_self do |node|
+      dig(source.node, 0, :statements).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         refute_nil annotations.var_type(lvar: :x)
       end
@@ -247,12 +248,12 @@ until foo
 end
       EOF
 
-      source.node.yield_self do |node|
+      dig(source.node, 0, :predicate).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
       end
 
-      source.node.children[1].yield_self do |node|
+      dig(source.node, 0, :statements).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         refute_nil annotations.var_type(lvar: :x)
       end
@@ -280,12 +281,12 @@ x.bar
 end while foo()
       EOF
 
-      source.node.yield_self do |node|
+      dig(source.node, 0, :predicate).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
       end
 
-      source.node.children[1].yield_self do |node|
+      dig(source.node, 0, :statements).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         refute_nil annotations.var_type(lvar: :x)
       end
@@ -302,12 +303,12 @@ x.bar
 end until foo()
       EOF
 
-      source.node.yield_self do |node|
+      dig(source.node, 0, :predicate).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
       end
 
-      source.node.children[1].yield_self do |node|
+      dig(source.node, 0, :statements).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         refute_nil annotations.var_type(lvar: :x)
       end
@@ -327,19 +328,19 @@ else
 end
       EOF
 
-      source.node.yield_self do |node|
+      dig(source.node, 0).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
       end
 
-      source.node.children[1].children.last.yield_self do |node|
+      dig(source.node, 0, :conditions, 0).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         refute_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
       end
 
-      source.node.children[2].yield_self do |node|
+      dig(source.node, 0, :else_clause).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         refute_nil annotations.var_type(lvar: :y)
@@ -387,19 +388,19 @@ else
 end
       EOF
 
-      source.node.yield_self do |node|
+      dig(source.node, 0).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
       end
 
-      source.node.children[0].children[1].yield_self do |node|
+      dig(source.node, 0, :rescue_clause).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         refute_nil annotations.var_type(lvar: :x)
         assert_nil annotations.var_type(lvar: :y)
       end
 
-      source.node.children[0].children.last.yield_self do |node|
+      dig(source.node, 0, :else_clause).yield_self do |node|
         annotations = source.annotations(block: node, factory: factory, context: nil)
         assert_nil annotations.var_type(lvar: :x)
         refute_nil annotations.var_type(lvar: :y)
@@ -441,7 +442,7 @@ class A
   end
 end
       EOF
-      def_node = dig(source.node, 2)
+      def_node = dig(source.node, 0, :body, 0)
 
       annotations = source.annotations(block: def_node, factory: factory, context: [nil, RBS::TypeName.parse("::A")])
       assert_equal parse_type("::Integer"), annotations.var_type(lvar: :x)
@@ -459,19 +460,25 @@ class A
 end
       EOF
 
-      assert_equal [source.node],
+      program = source.node
+      class_node = dig(program, 0)
+      def_node = dig(class_node, :body, 0)
+      class_parents = [class_node, program.statements, program]
+      def_parents = [def_node, class_node.body, *class_parents]
+
+      assert_equal class_parents,
                    source.find_nodes(line: 1, column: 2)    # class
-      assert_equal [dig(source.node, 0), source.node],
+      assert_equal [class_node.constant_path, *class_parents],
                    source.find_nodes(line: 1, column: 6)    # A
-      assert_equal [dig(source.node, 0), source.node],
+      assert_equal [class_node.constant_path, *class_parents],
                    source.find_nodes(line: 1, column: 7)    # A
-      assert_equal [dig(source.node, 2, 0), dig(source.node, 2), source.node],
+      assert_equal [def_node.receiver, *def_parents],
                    source.find_nodes(line: 2, column: 6)    # self
-      assert_equal [dig(source.node, 2), source.node],
+      assert_equal def_parents,
                    source.find_nodes(line: 2, column: 11)   # def
-      assert_equal [dig(source.node, 2, 2, 0), dig(source.node, 2, 2), dig(source.node, 2), source.node],
+      assert_equal [dig(def_node, :parameters, :requireds, 0), def_node.parameters, *def_parents],
                    source.find_nodes(line: 2, column: 15)   # bar
-      assert_equal [dig(source.node, 2, 3), dig(source.node, 2), source.node],
+      assert_equal [dig(def_node, :body, 0), def_node.body, *def_parents],
                    source.find_nodes(line: 4, column: 5)    # x
     end
   end
@@ -555,7 +562,7 @@ end
       EOF
 
       source.without_unrelated_defs(line: 6, column: 0).tap do |source|
-        block = dig(source.node, 2, 2)
+        block = dig(source.node, 0, :body, 0, :value, :block)
         annots = source.annotations(block: block, factory: factory, context: nil)
 
         refute_nil annots.implement_module_annotation
@@ -592,14 +599,14 @@ t = [10, ""]
         end
       RUBY
 
-      source.node.children[0].tap do |node|
-        assert_equal :class, node.type
-        assert_equal :const, node.children[0].type
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::ClassNode, node
+        assert_instance_of AST::Ruby::ConstantReadNode, node.constant_path
       end
 
-      source.node.children[1].tap do |node|
-        assert_equal :module, node.type
-        assert_equal :const, node.children[0].type
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::ModuleNode, node
+        assert_instance_of AST::Ruby::ConstantReadNode, node.constant_path
       end
     end
   end
@@ -611,14 +618,14 @@ x = nil #  : String?
 (y = nil) #: Integer?
       EOF
 
-      source.node.children[0].tap do |node|
-        assert_equal :lvasgn, node.type
-        assert_equal :assertion, node.children[1].type
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::LocalVariableWriteNode, node
+        assert_instance_of AST::Ruby::TypeAssertionNode, node.value
       end
 
-      source.node.children[1].tap do |node|
-        assert_equal :assertion, node.type
-        assert_equal :begin, node.children[0].type
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::TypeAssertionNode, node
+        assert_instance_of AST::Ruby::ParenthesesNode, node.expression
       end
     end
 
@@ -631,30 +638,29 @@ C = nil #: Integer?
 x,y = [1,2] #: [Integer, Integer?]
       EOF
 
-      source.node.children[0].tap do |node|
-        assert_equal :ivasgn, node.type
-        assert_equal :assertion, node.children[1].type
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::InstanceVariableWriteNode, node
+        assert_instance_of AST::Ruby::TypeAssertionNode, node.value
       end
 
-      source.node.children[1].tap do |node|
-        assert_equal :cvasgn, node.type
-        assert_equal :assertion, node.children[1].type
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::ClassVariableWriteNode, node
+        assert_instance_of AST::Ruby::TypeAssertionNode, node.value
       end
 
-      source.node.children[2].tap do |node|
-        assert_equal :gvasgn, node.type
-        assert_equal :assertion, node.children[1].type
+      dig(source.node, 2).tap do |node|
+        assert_instance_of AST::Ruby::GlobalVariableWriteNode, node
+        assert_instance_of AST::Ruby::TypeAssertionNode, node.value
       end
 
-      source.node.children[3].tap do |node|
-        assert_equal :casgn, node.type
-        assert_equal :assertion, node.children[2].type
+      dig(source.node, 3).tap do |node|
+        assert_instance_of AST::Ruby::ConstantWriteNode, node
+        assert_instance_of AST::Ruby::TypeAssertionNode, node.value
       end
 
-      source.node.children[4].tap do |node|
-        assert_equal :masgn, node.type
-        assert_equal :mlhs, node.children[0].type
-        assert_equal :assertion, node.children[1].type
+      dig(source.node, 4).tap do |node|
+        assert_instance_of AST::Ruby::MultiWriteNode, node
+        assert_instance_of AST::Ruby::TypeAssertionNode, node.value
       end
     end
   end
@@ -667,17 +673,17 @@ break 123 #: Integer?
 next 123 #: Integer?
       EOF
 
-      source.node.children[0].tap do |node|
-        assert_equal :return, node.type
-        assert_equal :assertion, node.children[0].type
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::ReturnNode, node
+        assert_instance_of AST::Ruby::TypeAssertionNode, dig(node, :arguments, 0)
       end
-      source.node.children[1].tap do |node|
-        assert_equal :break, node.type
-        assert_equal :assertion, node.children[0].type
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::BreakNode, node
+        assert_instance_of AST::Ruby::TypeAssertionNode, dig(node, :arguments, 0)
       end
-      source.node.children[2].tap do |node|
-        assert_equal :next, node.type
-        assert_equal :assertion, node.children[0].type
+      dig(source.node, 2).tap do |node|
+        assert_instance_of AST::Ruby::NextNode, node
+        assert_instance_of AST::Ruby::TypeAssertionNode, dig(node, :arguments, 0)
       end
     end
   end
@@ -690,14 +696,14 @@ next 123 #: Integer?
         attr_writer :baz #: String
       RUBY
 
-      source.node.children[0].tap do |node|
-        assert_equal :send, node.type
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::CallNode, node
       end
-      source.node.children[1].tap do |node|
-        assert_equal :send, node.type
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::CallNode, node
       end
-      source.node.children[2].tap do |node|
-        assert_equal :send, node.type
+      dig(source.node, 2).tap do |node|
+        assert_instance_of AST::Ruby::CallNode, node
       end
     end
   end
@@ -710,14 +716,14 @@ next 123 #: Integer?
         (attr_writer :baz) #: String
       RUBY
 
-      source.node.children[0].tap do |node|
-        assert_equal :assertion, node.type
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::TypeAssertionNode, node
       end
-      source.node.children[1].tap do |node|
-        assert_equal :assertion, node.type
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::TypeAssertionNode, node
       end
-      source.node.children[2].tap do |node|
-        assert_equal :assertion, node.type
+      dig(source.node, 2).tap do |node|
+        assert_instance_of AST::Ruby::TypeAssertionNode, node
       end
     end
   end
@@ -734,22 +740,20 @@ next 123 #: Integer?
         def baz(x) = 123 #: Numeric
       RUBY
 
-      source.node.children[0].tap do |node|
-        assert_equal :def, node.type
-        assert_equal :args, dig(node, 1).type
-        assert_equal :arg, dig(node, 1, 0).type
-        assert_nil dig(node, 2)
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::DefNode, node
+        assert_instance_of AST::Ruby::RequiredParameterNode, dig(node, :parameters, :requireds, 0)
+        assert_empty node.body.body
       end
-      source.node.children[1].tap do |node|
-        assert_equal :def, node.type
-        assert_equal :args, dig(node, 1).type
-        assert_nil dig(node, 2)
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::DefNode, node
+        assert_nil node.parameters
+        assert_empty node.body.body
       end
-      source.node.children[2].tap do |node|
-        assert_equal :def, node.type
-        assert_equal :args, dig(node, 1).type
-        assert_equal :arg, dig(node, 1, 0).type
-        assert_equal :assertion, dig(node, 2).type
+      dig(source.node, 2).tap do |node|
+        assert_instance_of AST::Ruby::DefNode, node
+        assert_instance_of AST::Ruby::RequiredParameterNode, dig(node, :parameters, :requireds, 0)
+        assert_instance_of AST::Ruby::TypeAssertionNode, dig(node, :body, 0)
       end
     end
   end
@@ -766,25 +770,23 @@ next 123 #: Integer?
         def self.baz(x) = 123 #: Numeric
       RUBY
 
-      source.node.children[0].tap do |node|
-        assert_equal :defs, node.type
-        assert_equal :self, dig(node, 0).type
-        assert_equal :args, dig(node, 2).type
-        assert_equal :arg, dig(node, 2, 0).type
-        assert_nil dig(node, 3)
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::DefNode, node
+        assert_instance_of AST::Ruby::SelfNode, node.receiver
+        assert_instance_of AST::Ruby::RequiredParameterNode, dig(node, :parameters, :requireds, 0)
+        assert_empty node.body.body
       end
-      source.node.children[1].tap do |node|
-        assert_equal :defs, node.type
-        assert_equal :self, dig(node, 0).type
-        assert_equal :args, dig(node, 2).type
-        assert_nil dig(node, 3)
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::DefNode, node
+        assert_instance_of AST::Ruby::SelfNode, node.receiver
+        assert_nil node.parameters
+        assert_empty node.body.body
       end
-      source.node.children[2].tap do |node|
-        assert_equal :defs, node.type
-        assert_equal :self, dig(node, 0).type
-        assert_equal :args, dig(node, 2).type
-        assert_equal :arg, dig(node, 2, 0).type
-        assert_equal :assertion, dig(node, 3).type
+      dig(source.node, 2).tap do |node|
+        assert_instance_of AST::Ruby::DefNode, node
+        assert_instance_of AST::Ruby::SelfNode, node.receiver
+        assert_instance_of AST::Ruby::RequiredParameterNode, dig(node, :parameters, :requireds, 0)
+        assert_instance_of AST::Ruby::TypeAssertionNode, dig(node, :body, 0)
       end
     end
   end
@@ -799,32 +801,25 @@ next 123 #: Integer?
         )
       RUBY
 
-      _receiver, _name, *args = source.node.children
-      args[0].tap do |kwargs|
-        assert_equal :kwargs, kwargs.type
+      dig(source.node, 0, :arguments, 0).tap do |kwargs|
+        assert_instance_of AST::Ruby::KeywordHashNode, kwargs
 
-        kwargs.children[0].tap do |pair|
-          assert_equal :pair, pair.type
-          key, value = pair.children
-
-          assert_equal :sym, key.type
-          assert_equal :assertion, value.type
+        kwargs.elements[0].tap do |pair|
+          assert_instance_of AST::Ruby::AssocNode, pair
+          assert_instance_of AST::Ruby::SymbolNode, pair.key
+          assert_instance_of AST::Ruby::TypeAssertionNode, pair.value
         end
 
-        kwargs.children[1].tap do |pair|
-          assert_equal :pair, pair.type
-          key, value = pair.children
-
-          assert_equal :sym, key.type
-          assert_equal :assertion, value.type
+        kwargs.elements[1].tap do |pair|
+          assert_instance_of AST::Ruby::AssocNode, pair
+          assert_instance_of AST::Ruby::SymbolNode, pair.key
+          assert_instance_of AST::Ruby::TypeAssertionNode, pair.value
         end
 
-        kwargs.children[2].tap do |pair|
-          assert_equal :pair, pair.type
-          key, value = pair.children
-
-          assert_equal :sym, key.type
-          assert_equal :str, value.type
+        kwargs.elements[2].tap do |pair|
+          assert_instance_of AST::Ruby::AssocNode, pair
+          assert_instance_of AST::Ruby::SymbolNode, pair.key
+          assert_instance_of AST::Ruby::StringNode, pair.value
         end
       end
     end
@@ -845,17 +840,17 @@ Tapp.new.test( # $ String
 )
       EOF
 
-      source.node.children[0].tap do |node|
-        assert_equal :tapp, node.type
-        assert_equal "Tapp.new.test # $ String", node.loc.expression.source
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::TypeApplicationNode, node
+        assert_equal "Tapp.new.test # $ String", node.location.expression.source
 
-        assert_equal :send, node.children[0].type
-        assert_equal "String", node.children[1].type_str
+        assert_instance_of AST::Ruby::CallNode, node.call
+        assert_equal "String", node.application.type_str
       end
 
-      source.node.children[1].tap do |node|
-        assert_equal :tapp, node.type
-        assert_equal <<~RUBY.chomp, node.loc.expression.source
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::TypeApplicationNode, node
+        assert_equal <<~RUBY.chomp, node.location.expression.source
         Tapp.new.test( # $ String
           1,
           2,
@@ -863,8 +858,8 @@ Tapp.new.test( # $ String
         )
         RUBY
 
-        assert_equal :send, node.children[0].type
-        assert_equal "String", node.children[1].type_str
+        assert_instance_of AST::Ruby::CallNode, node.call
+        assert_equal "String", node.application.type_str
       end
     end
   end
@@ -884,20 +879,22 @@ Tapp.new&.test( # $ String
 )
       EOF
 
-      source.node.children[0].tap do |node|
-        assert_equal :tapp, node.type
-        assert_equal "Tapp.new&.test # $ String", node.loc.expression.source
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::TypeApplicationNode, node
+        assert_equal "Tapp.new&.test # $ String", node.location.expression.source
 
-        assert_equal :csend, node.children[0].type
-        assert_equal "String", node.children[1].type_str
+        assert_instance_of AST::Ruby::CallNode, node.call
+        assert_predicate node.call, :safe_navigation?
+        assert_equal "String", node.application.type_str
       end
 
-      source.node.children[1].tap do |node|
-        assert_equal :tapp, node.type
-        assert_equal "Tapp.new&.test( # $ String\n  1,\n  2,\n  3\n)", node.loc.expression.source
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::TypeApplicationNode, node
+        assert_equal "Tapp.new&.test( # $ String\n  1,\n  2,\n  3\n)", node.location.expression.source
 
-        assert_equal :csend, node.children[0].type
-        assert_equal "String", node.children[1].type_str
+        assert_instance_of AST::Ruby::CallNode, node.call
+        assert_predicate node.call, :safe_navigation?
+        assert_equal "String", node.application.type_str
       end
     end
   end
@@ -915,20 +912,20 @@ Tapp.new&.test do |x| # $ String
 end
       EOF
 
-      source.node.children[0].tap do |node|
-        assert_equal :tapp, node.type
-        assert_equal "Tapp.new.test {|x| x }# $ String", node.loc.expression.source
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::TypeApplicationNode, node
+        assert_equal "Tapp.new.test {|x| x }# $ String", node.location.expression.source
 
-        assert_equal :block, node.children[0].type
-        assert_equal "String", node.children[1].type_str
+        assert_instance_of AST::Ruby::BlockNode, node.call.block
+        assert_equal "String", node.application.type_str
       end
 
-      source.node.children[1].tap do |node|
-        assert_equal :tapp, node.type
-        assert_equal "Tapp.new&.test do |x| # $ String\n  x\nend", node.loc.expression.source
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::TypeApplicationNode, node
+        assert_equal "Tapp.new&.test do |x| # $ String\n  x\nend", node.location.expression.source
 
-        assert_equal :block, node.children[0].type
-        assert_equal "String", node.children[1].type_str
+        assert_instance_of AST::Ruby::BlockNode, node.call.block
+        assert_equal "String", node.application.type_str
       end
     end
   end
@@ -946,20 +943,20 @@ Tapp.new&.test do # $ String
 end
       EOF
 
-      source.node.children[0].tap do |node|
-        assert_equal :tapp, node.type
-        assert_equal "Tapp.new.test { _1 }# $ String", node.loc.expression.source
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::TypeApplicationNode, node
+        assert_equal "Tapp.new.test { _1 }# $ String", node.location.expression.source
 
-        assert_equal :numblock, node.children[0].type
-        assert_equal "String", node.children[1].type_str
+        assert_instance_of AST::Ruby::NumberedParametersNode, node.call.block.parameters
+        assert_equal "String", node.application.type_str
       end
 
-      source.node.children[1].tap do |node|
-        assert_equal :tapp, node.type
-        assert_equal "Tapp.new&.test do # $ String\n  _1\nend", node.loc.expression.source
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::TypeApplicationNode, node
+        assert_equal "Tapp.new&.test do # $ String\n  _1\nend", node.location.expression.source
 
-        assert_equal :numblock, node.children[0].type
-        assert_equal "String", node.children[1].type_str
+        assert_instance_of AST::Ruby::NumberedParametersNode, node.call.block.parameters
+        assert_equal "String", node.application.type_str
       end
     end
   end
@@ -975,12 +972,12 @@ end
 super { } # $ nil
       EOF
 
-      source.node.children[0].tap do |node|
-        assert_equal :numblock, node.type
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::LambdaNode, node
       end
 
-      source.node.children[1].tap do |node|
-        assert_equal :block, node.type
+      dig(source.node, 1).tap do |node|
+        assert_instance_of AST::Ruby::ForwardingSuperNode, node
       end
     end
   end
@@ -994,8 +991,8 @@ super { } # $ nil
         end
       EOF
 
-      source.node.children[0].tap do |node|
-        assert_equal :send, node.type
+      dig(source.node, 0).tap do |node|
+        assert_instance_of AST::Ruby::CallNode, node
       end
     end
   end
@@ -1026,18 +1023,80 @@ super { } # $ nil
 
       source = Steep::Source.parse(code, path: Pathname("foo.rb"), factory: factory)
 
-      source.node.tap do |send|
-        assert_equal :send, send.type
+      dig(source.node, 0).tap do |send|
+        assert_instance_of AST::Ruby::CallNode, send
         source.annotations(block: send, factory: factory, context: nil).tap do |annotations|
           assert_empty annotations.annotations
         end
 
-        send.children[0].tap do |numblock|
-          assert_equal :numblock, numblock.type
-          source.annotations(block: numblock, factory: factory, context: nil).tap do |annotations|
+        send.receiver.block.tap do |block|
+          assert_instance_of AST::Ruby::BlockNode, block
+          source.annotations(block: block, factory: factory, context: nil).tap do |annotations|
             refute_nil annotations.block_type_annotation
           end
         end
+      end
+    end
+  end
+
+  def test_parse__magic_comment_encoding
+    with_factory do |factory|
+      code = <<~RUBY.encode(Encoding::EUC_JP).force_encoding(Encoding::UTF_8)
+        # encoding: euc-jp
+        名前 = "寿限無"
+      RUBY
+
+      source = Steep::Source.parse(code, path: Pathname("foo.rb"), factory: factory)
+
+      assert_equal Encoding::UTF_8, source.buffer.content.encoding
+
+      dig(source.node, 0).tap do |node|
+        assert_equal :名前, node.name
+        assert_equal "寿限無", node.value.unescaped
+        assert_equal '名前 = "寿限無"', node.location.expression.source
+      end
+    end
+  end
+
+  def test_parse__invalid_byte_sequence
+    with_factory do |factory|
+      code = <<~RUBY.encode(Encoding::EUC_JP).force_encoding(Encoding::UTF_8)
+        名前 = "寿限無"
+      RUBY
+
+      assert_raises EncodingError do
+        Steep::Source.parse(code, path: Pathname("foo.rb"), factory: factory)
+      end
+    end
+  end
+
+  def test_without_unrelated_defs__annotations_in_def
+    with_factory do |factory|
+      source = Steep::Source.parse(<<~RUBY, path: Pathname("foo.rb"), factory: factory)
+        class Foo
+          def foo
+            # @type var x: Integer
+            x = 1
+          end
+
+          def bar
+            # @type var y: String
+            y = [] #: untyped
+          end
+        end
+      RUBY
+
+      source.without_unrelated_defs(line: 9, column: 4).tap do |source|
+        nil_node, method = dig(source.node, 0, :body).body
+
+        assert_instance_of AST::Ruby::NilNode, nil_node
+        assert_equal :bar, method.name
+
+        annotations = source.annotations(block: method, factory: factory, context: nil)
+        refute_nil annotations.var_type_annotations[:y]
+        assert_nil annotations.var_type_annotations[:x]
+
+        assert_instance_of AST::Ruby::TypeAssertionNode, dig(method, :body, 0, :value)
       end
     end
   end

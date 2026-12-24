@@ -15,8 +15,8 @@ class MethodParamsTest < Minitest::Test
   DifferentMethodParameterKind = Steep::Diagnostic::Ruby::DifferentMethodParameterKind
 
   def def_node(src)
-    node = parse_ruby(src).node
-    assert_equal :def, node.type
+    node = dig(parse_ruby(src).node, 0)
+    assert_instance_of Steep::AST::Ruby::DefNode, node
     node
   end
 

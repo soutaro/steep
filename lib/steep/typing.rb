@@ -12,6 +12,8 @@ module Steep
     end
 
     class CursorContext
+      include NodeHelper
+
       attr_reader :index
 
       attr_reader :data
@@ -42,103 +44,23 @@ module Steep
       end
 
       def set_node_context(node, context)
-        begin_pos = node.loc.expression.begin_pos
-        end_pos = node.loc.expression.end_pos
+        location =
+          if node.is_a?(AST::Ruby::StatementsNode)
+            node.location.region
+          else
+            node.location.expression
+          end
 
-        set(begin_pos..end_pos, context)
+        set(location.start_pos..location.end_pos, context)
       end
 
       def set_body_context(node, context)
-        case node.type
-        when :class
-          name_node, super_node, _ = node.children
-          begin_pos = if super_node
-                        super_node.loc.expression.end_pos
-                      else
-                        name_node.loc.expression.end_pos
-                      end
-          end_pos = node.loc.end.begin_pos # steep:ignore NoMethod
-
-          set(begin_pos..end_pos, context)
-
-        when :module
-          name_node = node.children[0]
-          begin_pos = name_node.loc.expression.end_pos
-          end_pos = node.loc.end.begin_pos # steep:ignore NoMethod
-          set(begin_pos..end_pos, context)
-
-        when :sclass
-          name_node = node.children[0]
-          begin_pos = name_node.loc.expression.end_pos
-          end_pos = node.loc.end.begin_pos # steep:ignore NoMethod
-          set(begin_pos..end_pos, context)
-
-        when :def, :defs
-          if node.children.last
-            args_node =
-              case node.type
-              when :def
-                node.children[1]
-              when :defs
-                node.children[2]
-              end
-
-            body_begin_pos =
-              case
-              when node.loc.assignment # steep:ignore NoMethod
-                # endless def
-                node.loc.assignment.end_pos # steep:ignore NoMethod
-              when args_node.loc.expression
-                # with args
-                args_node.loc.expression.end_pos
-              else
-                # without args
-                node.loc.name.end_pos # steep:ignore NoMethod
-              end
-
-            body_end_pos =
-              if node.loc.end # steep:ignore NoMethod
-                node.loc.end.begin_pos # steep:ignore NoMethod
-              else
-                node.loc.expression.end_pos
-              end
-
-            set(body_begin_pos..body_end_pos, context)
-          end
-
-        when :block, :numblock, :itblock
-          range = block_range(node)
-          set(range, context)
-
-        when :for
-          _, collection, _ = node.children
-
-          begin_pos = collection.loc.expression.end_pos
-          end_pos = node.loc.end.begin_pos # steep:ignore NoMethod
-
-          set(begin_pos..end_pos, context)
+        case node
+        when AST::Ruby::ForNode
+          set(body_range(node.statements), context)
         else
-          raise "Unexpected node for insert_context: #{node.type}"
+          set(body_range(node.body), context)
         end
-      end
-
-      def block_range(node)
-        case node.type
-        when :block
-          send_node, args_node, _ = node.children
-          begin_pos = if send_node.type != :lambda && args_node.loc.expression
-                        args_node.loc.expression.end_pos
-                      else
-                        node.loc.begin.end_pos # steep:ignore NoMethod
-                      end
-          end_pos = node.loc.end.begin_pos # steep:ignore NoMethod
-        when :numblock, :itblock
-          send_node, _ = node.children
-          begin_pos = node.loc.begin.end_pos # steep:ignore NoMethod
-          end_pos = node.loc.end.begin_pos # steep:ignore NoMethod
-        end
-
-        begin_pos..end_pos
       end
 
       def range
@@ -235,25 +157,6 @@ module Steep
       end
     end
 
-    def block_range(node)
-      case node.type
-      when :block
-        send_node, args_node, _ = node.children
-        begin_pos = if send_node.type != :lambda && args_node.loc.expression
-                      args_node.loc.expression.end_pos
-                    else
-                      node.loc.begin.end_pos # steep:ignore NoMethod
-                    end
-        end_pos = node.loc.end.begin_pos # steep:ignore NoMethod
-      when :numblock, :itblock
-        send_node, _ = node.children
-        begin_pos = node.loc.begin.end_pos # steep:ignore NoMethod
-        end_pos = node.loc.end.begin_pos # steep:ignore NoMethod
-      end
-
-      begin_pos..end_pos
-    end
-
     def dump(io)
       # steep:ignore:start
       io.puts "Typing: "
@@ -269,9 +172,10 @@ module Steep
     end
 
     def self.summary(node)
-      src = node.loc.expression.source.split(/\n/).first
-      line = node.loc.first_line
-      col = node.loc.column
+      location = node.location.expression
+      src = location.source.split(/\n/).first
+      line = location.start_line
+      col = location.start_column
 
       "#{line}:#{col}:#{src}"
     end

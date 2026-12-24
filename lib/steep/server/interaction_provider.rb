@@ -145,7 +145,7 @@ module Steep
               else
                 items = begin
                           provider.run(line: line, column: column)
-                        rescue Parser::SyntaxError
+                        rescue AST::Ruby::Builder::SyntaxError
                           [] #: Array[Services::CompletionProvider::item]
                         end
 
@@ -270,7 +270,7 @@ module Steep
 
           { signature_help: help, syntax_error: false }
         end
-      rescue Parser::SyntaxError
+      rescue AST::Ruby::Builder::SyntaxError
         # The master keeps showing the last signature help while typing
         { signature_help: nil, syntax_error: true }
       end

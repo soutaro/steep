@@ -1,6 +1,8 @@
 module Steep
   module TypeInference
     class BlockParams
+      extend NodeHelper
+
       class Param
         attr_reader :var
         attr_reader :type
@@ -92,12 +94,18 @@ module Steep
       attr_reader :trailing_params
       attr_reader :block_param
 
-      def initialize(leading_params:, optional_params:, rest_param:, trailing_params:, block_param:)
+      def initialize(leading_params:, optional_params:, rest_param:, trailing_params:, block_param:, trailing_comma: false)
         @leading_params = leading_params
         @optional_params = optional_params
         @rest_param = rest_param
         @trailing_params = trailing_params
         @block_param = block_param
+        @trailing_comma = trailing_comma
+      end
+
+      # Returns `true` if the parameters have a trailing comma, like `|a,|`
+      def trailing_comma?
+        @trailing_comma
       end
 
       def params
@@ -110,60 +118,71 @@ module Steep
         params
       end
 
+      # `node` is the node of the parameters of a block or a lambda
       def self.from_node(node, annotations:)
-        # @type var leading_params: Array[Param | MultipleParam]
-        leading_params = []
-        # @type var optional_params: Array[Param]
-        optional_params = []
-        # @type var rest_param: Param?
-        rest_param = nil
-        # @type var trailing_params: Array[Param | MultipleParam]
-        trailing_params = []
-        # @type var block_param: Param?
-        block_param = nil
+        case node
+        when AST::Ruby::BlockParametersNode
+          parameters = node.parameters
+        when AST::Ruby::NumberedParametersNode
+          return implicit_params((1..node.maximum).map {|i| :"_#{i}" }, node, annotations)
+        when AST::Ruby::ItParametersNode
+          return implicit_params([:it], node, annotations)
+        end
 
-        default_params = leading_params
+        unless parameters
+          return new(leading_params: [], optional_params: [], rest_param: nil, trailing_params: [], block_param: nil)
+        end
 
-        node.children.each do |arg|
-          case
-          when arg.type == :mlhs
-            default_params << from_multiple(arg, annotations)
-          when arg.type == :procarg0 && arg.children.size > 1
-            default_params << from_multiple(arg, annotations)
-          else
-            var = arg.children[0]
-            type = annotations.var_type(lvar: var)
-            case arg.type
-            when :arg
-              default_params << Param.new(var: var, type: type, value: nil, node: arg)
-            when :procarg0
-              var = arg.children[0]
-              if var.is_a?(Symbol)
-                default_params << Param.new(var: var, type: type, value: nil, node: arg)
-              else
-                var = var.children[0]
-                default_params << Param.new(var: var, type: type, value: nil, node: arg)
-              end
-            when :optarg
-              default_params = trailing_params
-              optional_params << Param.new(var: var, type: type, value: arg.children.last, node: arg)
-            when :restarg
-              default_params = trailing_params
-              rest_param = Param.new(var: var, type: type, value: nil, node: arg)
-            when :blockarg
-              block_param = Param.new(var: var, type: type, value: nil, node: arg)
-              break
-            end
+        rest_node = parameters.rest
+        block_node = parameters.block
+
+        new(
+          leading_params: parameters.requireds.map {|param| from_required(param, annotations) },
+          optional_params: parameters.optionals.map do |param|
+            Param.new(var: param.name, type: annotations.var_type(lvar: param.name), value: param.value, node: param)
+          end,
+          rest_param: rest_node.is_a?(AST::Ruby::RestParameterNode) ? from_named(rest_node, annotations) : nil,
+          trailing_params: parameters.posts.map {|param| from_required(param, annotations) },
+          block_param: block_node.is_a?(AST::Ruby::BlockParameterNode) ? from_named(block_node, annotations) : nil,
+          trailing_comma: rest_node.is_a?(AST::Ruby::ImplicitRestNode)
+        )
+      end
+
+      # Returns the parameters of a block that has numbered parameters or `it`
+      def self.implicit_params(names, node, annotations)
+        params = names.map do |name|
+          from_named(AST::Ruby::RequiredParameterNode.new(name: name, location: node.location), annotations)
+        end
+
+        new(leading_params: params, optional_params: [], rest_param: nil, trailing_params: [], block_param: nil)
+      end
+
+      def self.from_named(node, annotations)
+        name = node.name
+        Param.new(var: name, type: name && annotations.var_type(lvar: name), value: nil, node: node)
+      end
+
+      def self.from_required(node, annotations)
+        case node
+        when AST::Ruby::MultiTargetNode
+          from_multiple(node, annotations)
+        else
+          from_named(node, annotations)
+        end
+      end
+
+      # Returns the parameters that destructure an argument, `(a, *b, (c, d))`
+      def self.from_multiple(node, annotations)
+        params = multiple_targets(node).filter_map do |target|
+          target = target.expression if target.is_a?(AST::Ruby::SplatNode)
+
+          case target
+          when AST::Ruby::RequiredParameterNode, AST::Ruby::MultiTargetNode
+            from_required(target, annotations)
           end
         end
 
-        new(
-          leading_params: leading_params,
-          optional_params: optional_params,
-          rest_param: rest_param,
-          trailing_params: trailing_params,
-          block_param: block_param
-        )
+        MultipleParam.new(node: node, params: params)
       end
 
       def params_type(hint: nil)
@@ -359,7 +378,7 @@ module Steep
           true
         when (leading_params.any? || trailing_params.any?) && rest_param
           true
-        when params.size == 1 && params.fetch(0).node.type == :arg
+        when trailing_comma?
           true
         else
           false
@@ -385,26 +404,6 @@ module Steep
             end
           end
         end
-      end
-
-      def self.from_multiple(node, annotations)
-        # @type var params: Array[Param | MultipleParam]
-        params = []
-
-        node.children.each do |child|
-          if child.type == :mlhs
-            params << from_multiple(child, annotations)
-          else
-            var = child.children.first
-
-            raise unless var.is_a?(Symbol)
-            type = annotations.var_type(lvar: var)
-
-            params << Param.new(var: var, node: child, value: nil, type: type)
-          end
-        end
-
-        MultipleParam.new(node: node, params: params)
       end
 
       def untyped_args?(params)

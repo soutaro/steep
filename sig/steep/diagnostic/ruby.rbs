@@ -1,24 +1,43 @@
-use Parser::AST::Node
+use Steep::AST::Ruby::*
 
 module Steep
   module Diagnostic
     module Ruby
-      type location = Parser::Source::Range | RBS::Location[untyped, untyped]
+      type location = RBS::Location[untyped, untyped]
 
       %a{diagnostics--skip} class Base
         include Helper
+        include NodeHelper
 
-        attr_reader node: Parser::AST::Node?
+        attr_reader node: Node?
 
         attr_reader location: location?
 
-        def initialize: (node: Parser::AST::Node?, ?location: location?) -> void
+        def initialize: (node: Node?, ?location: location?) -> void
 
         def header_line: () -> String
 
         def detail_lines: () -> String?
 
         def diagnostic_code: () -> ::String
+
+        private
+
+        # The name of the node in the messages, like `array` for `ArrayNode`
+        #
+        def syntax_name: (Node) -> String
+
+        # The location of the name in the node, or the node itself if it is nothing but the name
+        #
+        def name_location: (Node) -> location
+
+        # The location of the key of a hash or a keyword argument, that is `foo` of `foo: 1`
+        #
+        def key_location: (Node) -> location
+
+        # The location from the name of the method that is called to the end of the arguments, without the block
+        #
+        def method_call_location: (Node) -> location
       end
 
       interface _DiagnosticWithResult
@@ -55,6 +74,10 @@ module Steep
       # ```
       #
       class IncompatibleAssignment < Base
+        VARIABLE_ASSIGNMENT_NODES: Array[Class]
+
+        CONSTANT_ASSIGNMENT_NODES: Array[Class]
+
         attr_reader lhs_type: AST::Types::t
 
         attr_reader rhs_type: AST::Types::t
@@ -63,7 +86,7 @@ module Steep
 
         include ResultPrinter
 
-        def initialize: (node: Parser::AST::Node, lhs_type: AST::Types::t, rhs_type: AST::Types::t, result: Subtyping::Result::Base) -> void
+        def initialize: (node: Node, lhs_type: AST::Types::t, rhs_type: AST::Types::t, result: Subtyping::Result::Base) -> void
 
         def header_line: () -> ::String
       end
@@ -96,11 +119,11 @@ module Steep
       #
       class UnexpectedPositionalArgument < Base
         # Node of argument
-        attr_reader node (): Parser::AST::Node
+        attr_reader node (): Node
 
         attr_reader params: Interface::Function::Params
 
-        def initialize: (node: Parser::AST::Node, params: Interface::Function::Params) -> void
+        def initialize: (node: Node, params: Interface::Function::Params) -> void
 
         def header_line: () -> String
       end
@@ -132,13 +155,12 @@ module Steep
       # ```
       #
       class InsufficientPositionalArguments < Base
-        # Send/csend node for method calls without blocks
-        # block/numblock node for method calls with blocks
-        attr_reader node (): Parser::AST::Node
+        # The node of the method call
+        attr_reader node (): Node
 
         attr_reader params: Interface::Function::Params
 
-        def initialize: (node: Parser::AST::Node, params: Interface::Function::Params) -> void
+        def initialize: (node: Node, params: Interface::Function::Params) -> void
 
         def header_line: () -> String
       end
@@ -171,11 +193,11 @@ module Steep
       #
       class UnexpectedKeywordArgument < Base
         # pair/kwsplat node
-        attr_reader node (): Parser::AST::Node
+        attr_reader node (): Node
 
         attr_reader params: Interface::Function::Params
 
-        def initialize: (node: Parser::AST::Node, params: Interface::Function::Params) -> void
+        def initialize: (node: Node, params: Interface::Function::Params) -> void
 
         def header_line: () -> String
       end
@@ -207,15 +229,14 @@ module Steep
       # ```
       #
       class InsufficientKeywordArguments < Base
-        # Send/csend node for method calls without blocks
-        # block/numblock node for method calls with blocks
-        attr_reader node (): Parser::AST::Node
+        # The node of the method call
+        attr_reader node (): Node
 
         attr_reader params: Interface::Function::Params
 
         attr_reader missing_keywords: Array[Symbol]
 
-        def initialize: (node: Parser::AST::Node, params: Interface::Function::Params, missing_keywords: Array[Symbol]) -> void
+        def initialize: (node: Node, params: Interface::Function::Params, missing_keywords: Array[Symbol]) -> void
 
         def header_line: () -> String
       end
@@ -245,7 +266,7 @@ module Steep
       # ```
       #
       class UnresolvedOverloading < Base
-        attr_reader node (): Parser::AST::Node
+        attr_reader node (): Node
 
         attr_reader receiver_type: AST::Types::t
 
@@ -253,7 +274,7 @@ module Steep
 
         attr_reader method_types: Array[Interface::MethodType]
 
-        def initialize: (node: Parser::AST::Node, receiver_type: AST::Types::t, method_name: Symbol, method_types: Array[Interface::MethodType]) -> void
+        def initialize: (node: Node, receiver_type: AST::Types::t, method_name: Symbol, method_types: Array[Interface::MethodType]) -> void
 
         def header_line: () -> String
 
@@ -286,7 +307,7 @@ module Steep
       # ```
       #
       class ArgumentTypeMismatch < Base
-        attr_reader node (): Parser::AST::Node
+        attr_reader node (): Node
 
         attr_reader expected: AST::Types::t
 
@@ -296,14 +317,9 @@ module Steep
 
         include ResultPrinter
 
-        def initialize: (node: Parser::AST::Node, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::t) -> void
+        def initialize: (node: Node, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::t) -> void
 
         def header_line: () -> ::String
-      end
-
-      %a{diagnostics--skip}
-      module MethodCallLocation
-        def self.of: (Parser::AST::Node) -> location?
       end
 
       # A method call calls a method that is not defined on the receiver.
@@ -329,7 +345,7 @@ module Steep
 
         attr_reader method: Symbol
 
-        def initialize: (node: Parser::AST::Node, type: AST::Types::t, method: Symbol) -> void
+        def initialize: (node: Node, type: AST::Types::t, method: Symbol) -> void
 
         def header_line: () -> ::String
       end
@@ -358,7 +374,7 @@ module Steep
       class UntypedReceiver < Base
         attr_reader method_name: Symbol
 
-        def initialize: (node: Parser::AST::Node, method_name: Symbol) -> void
+        def initialize: (node: Node, method_name: Symbol) -> void
 
         def header_line: () -> ::String
       end
@@ -406,7 +422,7 @@ module Steep
 
         include ResultPrinter
 
-        def initialize: (node: Parser::AST::Node, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base) -> void
+        def initialize: (node: Node, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base) -> void
 
         def header_line: () -> String
       end
@@ -456,7 +472,7 @@ module Steep
 
         include ResultPrinter
 
-        def initialize: (node: Parser::AST::Node, method_name: Symbol, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base) -> void
+        def initialize: (node: Node, method_name: Symbol, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base) -> void
 
         def header_line: () -> String
       end
@@ -490,7 +506,7 @@ module Steep
       class UnexpectedBlockGiven < Base
         attr_reader method_type: Interface::MethodType
 
-        def initialize: (node: Parser::AST::Node, method_type: Interface::MethodType) -> void
+        def initialize: (node: NodeHelper::call_node, method_type: Interface::MethodType) -> void
 
         def header_line: () -> String
       end
@@ -524,7 +540,7 @@ module Steep
       class RequiredBlockMissing < Base
         attr_reader method_type: Interface::MethodType
 
-        def initialize: (node: Parser::AST::Node, method_type: Interface::MethodType) -> void
+        def initialize: (node: Node, method_type: Interface::MethodType) -> void
 
         def header_line: () -> String
       end
@@ -604,7 +620,7 @@ module Steep
 
         include ResultPrinter
 
-        def initialize: (node: Node, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base) -> void
+        def initialize: (node: BlockNode | LambdaNode, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base) -> void
 
         def header_line: () -> String
       end
@@ -728,7 +744,7 @@ module Steep
       class ClassModuleMismatch < Base
         attr_reader name: RBS::TypeName
 
-        def initialize: (node: Parser::AST::Node, name: RBS::TypeName) -> void
+        def initialize: (node: ClassNode | ModuleNode, name: RBS::TypeName) -> void
 
         def header_line: () -> ::String
       end
@@ -765,7 +781,7 @@ module Steep
       class MethodArityMismatch < Base
         attr_reader method_type: Interface::MethodType
 
-        def initialize: (node: Node, method_type: Interface::MethodType) -> void
+        def initialize: (node: DefNode, method_type: Interface::MethodType) -> void
 
         def header_line: () -> ::String
       end
@@ -906,7 +922,7 @@ module Steep
 
         include ResultPrinter
 
-        def initialize: (node: Node, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base) -> void
+        def initialize: (node: DefNode, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base) -> void
 
         def header_line: () -> String
       end
@@ -953,7 +969,7 @@ module Steep
 
         include ResultPrinter
 
-        def initialize: (node: Parser::AST::Node & Parser::AST::_DefNode, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base, method_name: Symbol) -> void
+        def initialize: (node: DefNode, expected: AST::Types::t, actual: AST::Types::t, result: Subtyping::Result::Base, method_name: Symbol) -> void
 
         def header_line: () -> String
       end
@@ -1023,7 +1039,7 @@ module Steep
       class UnexpectedSuper < Base
         attr_reader method: Symbol?
 
-        def initialize: (node: Parser::AST::Node, method: Symbol?) -> void
+        def initialize: (node: Node, method: Symbol?) -> void
 
         def header_line: () -> ::String
       end
@@ -1065,7 +1081,7 @@ module Steep
 
         attr_reader missing_method: Symbol
 
-        def initialize: (node: Node, module_name: RBS::TypeName, kind: kind, missing_method: Symbol) -> void
+        def initialize: (node: ClassNode | ModuleNode, module_name: RBS::TypeName, kind: kind, missing_method: Symbol) -> void
 
         def header_line: () -> String
       end
@@ -1105,7 +1121,7 @@ module Steep
 
         attr_reader method_name: untyped
 
-        def initialize: (node: untyped, module_name: untyped, method_name: untyped) -> void
+        def initialize: (node: ClassNode | ModuleNode, module_name: RBS::TypeName, method_name: Symbol) -> void
 
         def header_line: () -> ::String
       end
@@ -1167,7 +1183,7 @@ module Steep
       class UnknownInstanceVariable < Base
         attr_reader name: Symbol
 
-        def initialize: (node: Parser::AST::Node, name: Symbol) -> void
+        def initialize: (node: Node, name: Symbol) -> void
 
         def header_line: () -> ::String
       end
@@ -1276,7 +1292,7 @@ module Steep
 
         attr_reader var_name: Symbol
 
-        def initialize: (node: Parser::AST::Node, var_name: Symbol, result: Subtyping::Result::Base, relation: Subtyping::Relation[untyped]) -> void
+        def initialize: (node: Node, var_name: Symbol, result: Subtyping::Result::Base, relation: Subtyping::Relation[untyped]) -> void
 
         include ResultPrinter
 
@@ -1339,7 +1355,7 @@ module Steep
       class UnreachableValueBranch < Base
         attr_reader type: AST::Types::t
 
-        def initialize: (node: Parser::AST::Node, type: AST::Types::t, ?location: location) -> void
+        def initialize: (node: Node, type: AST::Types::t, ?location: location) -> void
 
         def header_line: () -> String
       end
@@ -1403,7 +1419,7 @@ module Steep
 
         attr_reader returned_type: AST::Types::t
 
-        def initialize: (node: Parser::AST::Node, original_type: AST::Types::t, returned_type: AST::Types::t) -> void
+        def initialize: (node: Node, original_type: AST::Types::t, returned_type: AST::Types::t) -> void
 
         def header_line: () -> ::String
       end
@@ -1423,7 +1439,7 @@ module Steep
       class UnexpectedError < Base
         attr_reader error: Exception
 
-        def initialize: (node: Parser::AST::Node, error: Exception) -> void
+        def initialize: (node: Node, error: Exception) -> void
 
         def header_line: () -> String
       end
@@ -1506,7 +1522,7 @@ module Steep
 
         attr_reader node_type: AST::Types::t
 
-        def initialize: (node: Parser::AST::Node, assertion_type: AST::Types::t, node_type: AST::Types::t) -> void
+        def initialize: (node: Node, assertion_type: AST::Types::t, node_type: AST::Types::t) -> void
 
         def header_line: () -> String
       end
@@ -1580,7 +1596,7 @@ module Steep
 
         attr_reader method_type: Interface::MethodType
 
-        def initialize: (node: Parser::AST::Node, type_args: Array[AST::Types::t], method_type: Interface::MethodType) -> void
+        def initialize: (node: Node, type_args: Array[AST::Types::t], method_type: Interface::MethodType) -> void
 
         def header_line: () -> String
       end
@@ -1656,7 +1672,7 @@ module Steep
       class ProcHintIgnored < Base
         attr_reader hint_type: AST::Types::t
 
-        def initialize: (hint_type: AST::Types::t, node: Parser::AST::Node) -> void
+        def initialize: (hint_type: AST::Types::t, node: Node) -> void
       end
 
       # RBS embedded in the Ruby code has validation error.
@@ -1680,7 +1696,7 @@ module Steep
       class RBSError < Base
         attr_reader error: Signature::Base
 
-        def initialize: (error: Signature::Base, node: Parser::AST::Node, location: location) -> void
+        def initialize: (error: Signature::Base, node: Node, location: location) -> void
       end
 
       # Type checking failed because of errors in library RBS files.
@@ -1737,9 +1753,9 @@ module Steep
       # ```
       #
       class InvalidIgnoreComment < Base
-        attr_reader comment: Parser::Source::Comment
+        attr_reader comment: Comment
 
-        def initialize: (comment: Parser::Source::Comment) -> void
+        def initialize: (comment: Comment) -> void
       end
 
       # `steep:ignore` comment is redundant.
@@ -1827,8 +1843,8 @@ module Steep
         # end
         # ```
         #
-        def initialize: (node: Parser::AST::Node, method_name: Symbol, params_pair: [Interface::Function::Params, Interface::Function::Params], result: Subtyping::Result::t) -> void
-                      | (node: Parser::AST::Node, method_name: Symbol, block_pair: [Interface::Block?, Interface::Block?], result: Subtyping::Result::t) -> void
+        def initialize: (node: Node, method_name: Symbol, params_pair: [Interface::Function::Params, Interface::Function::Params], result: Subtyping::Result::t) -> void
+                      | (node: Node, method_name: Symbol, block_pair: [Interface::Block?, Interface::Block?], result: Subtyping::Result::t) -> void
 
         def header_line: () -> String
       end
@@ -1941,9 +1957,9 @@ module Steep
 
         attr_reader type_name: RBS::TypeName
 
-        attr_reader node (): Node
+        attr_reader node (): DefNode
 
-        def initialize: (method_name: Symbol, type_name: RBS::TypeName, node: Node) -> void
+        def initialize: (method_name: Symbol, type_name: RBS::TypeName, node: DefNode) -> void
 
         def header_line: () -> String
       end
@@ -1971,9 +1987,9 @@ module Steep
       class MethodDefinitionInUndeclaredModule < Base
         attr_reader method_name: Symbol
 
-        attr_reader node (): Node
+        attr_reader node (): DefNode
 
-        def initialize: (method_name: Symbol, node: Node) -> void
+        def initialize: (method_name: Symbol, node: DefNode) -> void
 
         def header_line: () -> String
       end

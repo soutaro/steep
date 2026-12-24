@@ -57,7 +57,7 @@ module Steep
               items_for_trigger(position: position)
             end
 
-          rescue Parser::SyntaxError => exn
+          rescue AST::Ruby::Builder::SyntaxError => exn
             Steep.logger.info "recovering syntax error: #{exn.inspect}"
 
             @source_text = source_text.dup
@@ -108,7 +108,7 @@ module Steep
             Steep.logger.tagged "completion_provider#run(line: #{line}, column: #{column})" do
               Steep.measure "type_check!" do
                 type_check!(source_text, line: line, column: column)
-              rescue Parser::SyntaxError
+              rescue AST::Ruby::Builder::SyntaxError
                 return
               end
             end
@@ -162,16 +162,9 @@ module Steep
           end
         end
 
-        def range_from_loc(loc)
-          Range.new(
-            start: Position.new(line: loc.line, column: loc.column),
-            end: Position.new(line: loc.last_line, column: loc.last_line)
-          )
-        end
-
         def at_end?(pos, of:)
           if of
-            of.last_line == pos.line && of.last_column == pos.column
+            of.end_line == pos.line && of.end_column == pos.column
           end
         end
 
@@ -188,113 +181,65 @@ module Steep
         end
 
         def items_for_trigger(position:)
-          node, *parents = source.find_nodes(line: position.line, column: position.column)
-          node ||= source.node
-
-          return [] unless node && parents
+          nodes = source.find_nodes(line: position.line, column: position.column) || []
+          node, *parents = nodes
 
           items = [] #: Array[item]
 
           context = typing.cursor_context.context or raise
 
           case
-          when node.type == :send && node.children[0] == nil && at_end?(position, of: (_ = node.loc).selector)
+          when node.is_a?(AST::Ruby::CallNode) && node.receiver.nil? && at_end?(position, of: node.location.message)
             # foo ←
-            prefix = node.children[1].to_s
+            prefix = node.name.to_s
 
             method_items_for_receiver_type(context.self_type, include_private: true, prefix: prefix, position: position, items: items)
             local_variable_items_for_context(context, position: position, prefix: prefix, items: items)
 
-            if (send_node, block_node = deconstruct_sendish_and_block_nodes(*parents))
-              keyword_argument_items_for_method(
-                call_node: block_node || send_node,
-                send_node: send_node,
-                position: position,
-                prefix: prefix,
-                items: items
-              )
+            if call_node = call_of_arguments(parents)
+              keyword_argument_items_for_method(call_node: call_node, position: position, prefix: prefix, items: items)
             end
 
-          when node.type == :lvar && at_end?(position, of: node.loc)
+          when node.is_a?(AST::Ruby::LocalVariableReadNode) && at_end?(position, of: node.location.expression)
             # foo ← (lvar)
-            local_variable_items_for_context(context, position: position, prefix: node.children[0].to_s, items: items)
+            local_variable_items_for_context(context, position: position, prefix: node.name.to_s, items: items)
 
-          when node.type == :send && node.children[0] && at_end?(position, of: (_ = node.loc).selector)
+          when node.is_a?(AST::Ruby::CallNode) && node.receiver && at_end?(position, of: node.location.message)
             # foo.ba ←
-            receiver_type =
-              case (type = typing.type_of(node: node.children[0]))
-              when AST::Types::Self
-                context.self_type
-              else
-                type
-              end
-            prefix = node.children[1].to_s
-
-            method_items_for_receiver_type(receiver_type, include_private: false, prefix: prefix, position: position, items: items)
-
-          when node.type == :csend && node.children[0] && at_end?(position, of: (_ = node.loc).selector)
             # foo&.ba ←
-            receiver_type =
-              case (type = typing.type_of(node: node.children[0]))
-              when AST::Types::Self
-                context.self_type
-              else
-                unwrap_optional(type)
-              end
-            prefix = node.children[1].to_s
+            method_items_for_receiver_type(receiver_type(node, context), include_private: false, prefix: node.name.to_s, position: position, items: items)
 
-            method_items_for_receiver_type(receiver_type, include_private: false, prefix: prefix, position: position, items: items)
-
-          when node.type == :const && node.children[0] == nil && at_end?(position, of: node.loc)
+          when node.is_a?(AST::Ruby::ConstantReadNode) && at_end?(position, of: node.location.expression)
             # Foo ← (const)
-            prefix = node.children[1].to_s
+            prefix = node.name.to_s
 
             method_items_for_receiver_type(context.self_type, include_private: false, prefix: prefix, position: position, items: items)
             constant_items_for_context(context, prefix: prefix, position: position, items: items)
 
-          when node.type == :const && node.children[0] && at_end?(position, of: node.loc)
+          when node.is_a?(AST::Ruby::ConstantPathNode) && at_end?(position, of: node.location.name)
             # Foo::Ba ← (const)
-            parent_node = node.children[0]
-            parent_type = typing.type_of(node: parent_node)
+            prefix = node.name.to_s
 
-            if parent_type
-              prefix = node.children[1].to_s
+            if parent_node = node.parent
+              parent_type = typing.type_of(node: parent_node)
 
               method_items_for_receiver_type(parent_type, include_private: false, prefix: prefix, position: position, items: items)
               constant_items_for_context(context, parent: parent_node, prefix: prefix, position: position, items: items)
             end
 
-          when node.type == :send && at_end?(position, of: (_ = node.loc).dot) && (_ = node.loc).dot.source == "."
-            # foo.← ba
-            receiver_type =
-              case (type = typing.type_of(node: node.children[0]))
-              when AST::Types::Self
-                context.self_type
-              else
-                type
-              end
+          when (node.is_a?(AST::Ruby::CallNode) || node.is_a?(AST::Ruby::CallTargetNode)) && at_end?(position, of: node.location.call_operator)
+            if node.location.call_operator&.source == "::"
+              # foo::← ba
+              items.push(*items_for_colon2(position: position))
+            else
+              # foo.← ba
+              # foo&.← ba
+              method_items_for_receiver_type(receiver_type(node, context), include_private: false, prefix: "", position: position, items: items)
+            end
 
-            method_items_for_receiver_type(receiver_type, include_private: false, prefix: "", position: position, items: items)
-
-          when node.type == :send && at_end?(position, of: (_ = node.loc).dot) && (_ = node.loc).dot.source == "::"
-            # foo::← ba
-            items.push(*items_for_colon2(position: position))
-
-          when node.type == :csend && at_end?(position, of: (_ = node.loc).dot)
-            # foo&.← ba
-            receiver_type =
-              case (type = typing.type_of(node: node.children[0]))
-              when AST::Types::Self
-                context.self_type
-              else
-                unwrap_optional(type)
-              end
-
-            method_items_for_receiver_type(receiver_type, include_private: false, prefix: "", position: position, items: items)
-
-          when node.type == :ivar && at_end?(position, of: node.loc)
+          when node.is_a?(AST::Ruby::InstanceVariableReadNode) && at_end?(position, of: node.location.expression)
             # @fo ←
-            instance_variable_items_for_context(context, position: position, prefix: node.children[0].to_s, items: items)
+            instance_variable_items_for_context(context, position: position, prefix: node.name.to_s, items: items)
 
           else
             method_items_for_receiver_type(context.self_type, include_private: true, prefix: "", position: position, items: items)
@@ -310,11 +255,8 @@ module Steep
           # foo. ←
           shift_pos = position-1
           node, *_parents = source.find_nodes(line: shift_pos.line, column: shift_pos.column)
-          node ||= source.node
 
-          return [] unless node
-
-          if at_end?(shift_pos, of: node.loc)
+          if node && at_end?(shift_pos, of: node.location.expression)
             begin
               context = typing.cursor_context.context or raise
               receiver_type =
@@ -340,11 +282,8 @@ module Steep
           # foo&. ←
           shift_pos = position-2
           node, *_parents = source.find_nodes(line: shift_pos.line, column: shift_pos.column)
-          node ||= source.node
 
-          return [] unless node
-
-          if at_end?(shift_pos, of: node.loc)
+          if node && at_end?(shift_pos, of: node.location.expression)
             begin
               context = typing.cursor_context.context or raise
               receiver_type =
@@ -370,11 +309,10 @@ module Steep
           # :: ←
           shift_pos = position-2
           node, *_ = source.find_nodes(line: shift_pos.line, column: shift_pos.column)
-          node ||= source.node
 
           items = [] #: Array[item]
-          case node&.type
-          when :const
+          case node
+          when AST::Ruby::ConstantReadNode, AST::Ruby::ConstantPathNode
             # Constant:: ←
             context = typing.cursor_context.context or raise
             constant_items_for_context(context, parent: node, position: position, items: items, prefix: "")
@@ -393,12 +331,6 @@ module Steep
 
         def items_for_atmark(position:)
           # @ ←
-          shift_pos = position-1
-          node, *_ = source.find_nodes(line: shift_pos.line, column: shift_pos.column)
-          node ||= source.node
-
-          return [] unless node
-
           context = typing.cursor_context.context or raise
           items = [] #: Array[item]
           instance_variable_items_for_context(context, prefix: "@", position: position, items: items)
@@ -437,20 +369,14 @@ module Steep
 
           begin
             type_check!(source_text, line: line, column: column)
-          rescue Parser::SyntaxError
+          rescue AST::Ruby::Builder::SyntaxError
             return
           end
 
           if nodes = source.find_nodes(line: line, column: column)
-            if (send_node, block_node = deconstruct_sendish_and_block_nodes(*nodes))
+            if call_node = call_of_arguments(nodes)
               position = Position.new(line: line, column: column)
-              keyword_argument_items_for_method(
-                call_node: block_node || send_node,
-                send_node: send_node,
-                position: position,
-                prefix: argname.join,
-                items: items
-              )
+              keyword_argument_items_for_method(call_node: call_node, position: position, prefix: argname.join, items: items)
             end
           end
         end
@@ -541,8 +467,8 @@ module Steep
           range = range_for(position, prefix: prefix)
 
           if parent
-            case parent.type
-            when :const
+            case parent
+            when AST::Ruby::ConstantReadNode, AST::Ruby::ConstantPathNode
               const_name = typing.source_index.reference(constant_node: parent) or raise "Unknown node in source_index: #{parent}"
               consts = context.type_env.constant_env.children(const_name)
             end
@@ -570,9 +496,33 @@ module Steep
           end
         end
 
-        def keyword_argument_items_for_method(call_node:, send_node:, position:, prefix:, items:)
-          _receiver_node, _method_name, argument_nodes = deconstruct_send_node!(send_node)
+        # Returns the call that has the arguments at the position
+        #
+        # `nodes` is the node at the position and its parents.
+        #
+        def call_of_arguments(nodes)
+          node = nodes[0]
+          node = nodes[1] if node.is_a?(AST::Ruby::ArgumentsNode)
 
+          case node
+          when AST::Ruby::CallNode, AST::Ruby::SuperNode, AST::Ruby::ForwardingSuperNode
+            node
+          end
+        end
+
+        # Returns the type of the receiver that the methods for the call are found in
+        def receiver_type(node, context)
+          receiver = node.receiver or raise
+
+          case type = typing.type_of(node: receiver)
+          when AST::Types::Self
+            context.self_type
+          else
+            node.safe_navigation? ? unwrap_optional(type) : type
+          end
+        end
+
+        def keyword_argument_items_for_method(call_node:, position:, prefix:, items:)
           call = typing.call_of(node: call_node)
 
           case call
@@ -589,8 +539,7 @@ module Steep
                   defn = overload.method_decls(call.method_name).to_a[0]&.method_def
                   if defn && defn.type.type
                     range = range_for(position, prefix: prefix)
-                    kwargs = argument_nodes.find { |arg| arg.type == :kwargs }&.children || []
-                    used_kwargs = kwargs.filter_map { |arg| arg.type == :pair && arg.children.first.children.first }
+                    used_kwargs = given_keywords(call_node)
 
                     if defn.type.type.is_a?(::RBS::Types::UntypedFunction)
                       kwargs = [] #: Array[Symbol]
@@ -610,6 +559,19 @@ module Steep
           end
         end
 
+        # Returns the keywords that the call already has
+        def given_keywords(call_node)
+          call_arguments(call_node).flat_map do |argument|
+            next [] unless argument.is_a?(AST::Ruby::KeywordHashNode)
+
+            argument.elements.filter_map do |element|
+              if element.is_a?(AST::Ruby::AssocNode)
+                key = element.key
+                key.unescaped.to_sym if key.is_a?(AST::Ruby::SymbolNode)
+              end
+            end
+          end
+        end
 
         def index_for(string, line:, column:)
           index = 0

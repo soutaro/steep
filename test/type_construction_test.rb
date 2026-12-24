@@ -98,8 +98,8 @@ z = x
             assert_instance_of Diagnostic::Ruby::IncompatibleAssignment, error
             assert_equal parse_type("::_A"), error.lhs_type
             assert_equal parse_type("::_B"), error.rhs_type
-            assert_equal :lvasgn, error.node.type
-            assert_equal :z, error.node.children[0]
+            assert_instance_of AST::Ruby::LocalVariableWriteNode, error.node
+            assert_equal :z, error.node.name
           end
         end
       end
@@ -377,7 +377,7 @@ x.h(a: (_ = nil), b: (_ = nil), c: (_ = nil))
         assert_typing_error(typing, size: 1) do |errors|
           assert_any!(errors) do |error|
             assert_instance_of Diagnostic::Ruby::UnexpectedKeywordArgument, error
-            assert_equal "c: (_ = nil)", error.node.loc.expression.source
+            assert_equal "c: (_ = nil)", error.node.location.expression.source
             assert_equal "c", error.location.source
           end
         end
@@ -424,7 +424,7 @@ end
       with_standard_construction(checker, source, cursor: [4, 0]) do |construction, typing|
         construction.synthesize(source.node)
 
-        assert_equal parse_type("untyped"), typing.type_of(node: dig(source.node, 2))
+        assert_equal parse_type("untyped"), typing.type_of(node: dig(source.node, 0, :body))
         assert_equal parse_type("::_A"), typing.cursor_context.context.type_env[:x]
       end
     end
@@ -442,9 +442,9 @@ end
       with_standard_construction(checker, source) do |construction, typing|
         construction.synthesize(source.node)
 
-        def_body = source.node.children[2]
+        def_body = dig(source.node, 0, :body)
         assert_equal parse_type("::_A"), typing.type_of(node: def_body)
-        assert_equal parse_type("::_A"), typing.type_of(node: def_body.children[1])
+        assert_equal parse_type("::_A"), typing.type_of(node: dig(def_body, 0))
       end
     end
   end
@@ -470,14 +470,14 @@ end
               lhs_type: parse_type("::_C"),
               rhs_type: parse_type("::_A")
             ) do |error|
-              assert_equal :optarg, error.node.type
-              assert_equal :y, error.node.children[0]
+              assert_instance_of AST::Ruby::OptionalParameterNode, error.node
+              assert_equal :y, error.node.name
             end
           end
         end
 
-        x = dig(source.node, 2, 0)
-        y = dig(source.node, 2, 1)
+        x = dig(source.node, 0, :body, 0)
+        y = dig(source.node, 0, :body, 1)
 
         assert_equal parse_type("::_A"), typing.type_of(node: x)
         assert_equal parse_type("::_C"), typing.type_of(node: y)
@@ -504,14 +504,14 @@ end
             assert_incompatible_assignment error,
               lhs_type: parse_type("::_C"),
               rhs_type: parse_type("::_A") do |error|
-              assert_equal :kwoptarg, error.node.type
-              assert_equal :y, error.node.children[0]
+              assert_instance_of AST::Ruby::OptionalKeywordParameterNode, error.node
+              assert_equal :y, error.node.name
             end
           end
         end
 
-        x = dig(source.node, 2, 0)
-        y = dig(source.node, 2, 1)
+        x = dig(source.node, 0, :body, 0)
+        y = dig(source.node, 0, :body, 1)
 
         assert_equal parse_type("::_A"), typing.type_of(node: x)
         assert_equal parse_type("::_C"), typing.type_of(node: y)
@@ -562,8 +562,8 @@ b
 
         a = dig(source.node, 2)
         b = dig(source.node, 3)
-        x = dig(source.node, 1, 1, 2, 1)
-        y = dig(source.node, 1, 1, 2, 2)
+        x = dig(source.node, 1, :value, :block, :body, 1)
+        y = dig(source.node, 1, :value, :block, :body, 2)
 
         assert_equal parse_type("::_X"), typing.type_of(node: a)
         assert_equal parse_type("::_C"), typing.type_of(node: b)
@@ -703,7 +703,7 @@ end
 
         # break a
         #       ^
-        assert_equal parse_type("::_A"), typing.type_of(node: dig(source.node, 1, 2, 0, 0))
+        assert_equal parse_type("::_A"), typing.type_of(node: dig(source.node, 1, :block, :body, 0, :arguments, 0))
 
         # The block call evaluates to the return type of the method or the value of `break`
         assert_equal parse_type("::_C | ::_A"), typing.type_of(node: dig(source.node, 1))
@@ -925,15 +925,15 @@ end
         assert_typing_error(typing, size: 3) do |errors|
           assert_any!(errors) do |error|
             assert_instance_of Diagnostic::Ruby::IncompatibleAssignment, error
-            assert_equal :ivasgn, error.node.type
-            assert_equal :"@x", error.node.children[0]
+            assert_instance_of AST::Ruby::InstanceVariableWriteNode, error.node
+            assert_equal :"@x", error.node.name
           end
 
           assert_any!(errors) do |error|
             assert_instance_of Diagnostic::Ruby::IncompatibleAssignment, error
-            assert_equal :lvasgn, error.node.type
-            assert_equal :ivar, error.node.children[1].type
-            assert_equal :"@x", error.node.children[1].children[0]
+            assert_instance_of AST::Ruby::LocalVariableWriteNode, error.node
+            assert_instance_of AST::Ruby::InstanceVariableReadNode, error.node.value
+            assert_equal :"@x", error.node.value.name
           end
         end
       end
@@ -1087,7 +1087,7 @@ end
       )
       typing = Typing.new(source: source, root_context: context, cursor: nil)
 
-      module_name_class_node = source.node.children[1]
+      module_name_class_node = dig(source.node, 0, :body, 0)
 
       construction = TypeConstruction.new(checker: checker,
                                           source: source,
@@ -1114,7 +1114,7 @@ module Steep end
       source = parse_ruby("module Steep; end")
 
       with_standard_construction(checker, source) do |construction, typing|
-        for_module = construction.for_module(source.node, RBS::TypeName.parse("::Steep"))
+        for_module = construction.for_module(dig(source.node, 0), RBS::TypeName.parse("::Steep"))
 
         assert_equal(
           Annotation::Implements::Module.new(name: RBS::TypeName.parse("::Steep"), args: []),
@@ -1180,7 +1180,7 @@ class Steep end
       )
       typing = Typing.new(source: source, root_context: context, cursor: nil)
 
-      module_node = source.node.children.last
+      module_node = dig(source.node, 0, :body, 0)
 
       construction = TypeConstruction.new(checker: checker,
                                           source: source,
@@ -1209,10 +1209,9 @@ end
         type_name = parse_type("::A").name
         instance_definition = checker.factory.definition_builder.build_instance(type_name)
 
-        def_node = source.node.children[2]
+        def_node = dig(source.node, 0, :body, 0)
         for_method = construction.for_new_method(:foo,
                                                  def_node,
-                                                 args: def_node.children[1].children,
                                                  self_type: parse_type("::A"),
                                                  definition: instance_definition)
 
@@ -1244,10 +1243,9 @@ EOS
         type_name = parse_type("::A").name
         instance_definition = checker.factory.definition_builder.build_instance(type_name)
 
-        def_node = source.node.children[2]
+        def_node = dig(source.node, 0, :body, 0)
         for_method = construction.for_new_method(:foo,
                                                  def_node,
-                                                 args: def_node.children[1].children,
                                                  self_type: parse_type("::A"),
                                                  definition: instance_definition)
 
@@ -1284,13 +1282,14 @@ end
         type_name = parse_type("::A").name
         instance_definition = checker.factory.definition_builder.build_instance(type_name)
 
-        def_node = source.node.children[2]
+        class_node = dig(source.node, 0)
+        def_node = dig(class_node, :body, 0)
 
-        for_method = construction.for_new_method(:foo,
-                                                 def_node,
-                                                 args: def_node.children[1].children,
-                                                 self_type: parse_type("::A"),
-                                                 definition: instance_definition)
+        for_class = construction.for_class(class_node, type_name, nil)
+        for_method = for_class.for_new_method(:foo,
+                                              def_node,
+                                              self_type: parse_type("::A"),
+                                              definition: instance_definition)
 
         method_context = for_method.method_context
         assert_equal :foo, method_context.name
@@ -1324,11 +1323,10 @@ end
       with_standard_construction(checker, source) do |construction, typing|
         type_name = parse_type("::A").name
         instance_definition = checker.factory.definition_builder.build_instance(type_name)
-        def_node = source.node.children[2]
+        def_node = dig(source.node, 0, :body, 0)
 
         for_method = construction.for_new_method(:foo,
                                                  def_node,
-                                                 args: def_node.children[1].children,
                                                  self_type: parse_type("::A"),
                                                  definition: instance_definition)
 
@@ -1491,12 +1489,12 @@ a, @b = 1, 2.0
         assert_typing_error(typing, size: 2) do |errors|
           assert_any!(errors) do |error|
             assert_instance_of Diagnostic::Ruby::IncompatibleAssignment, error
-            assert_equal :lvasgn, error.node.type
+            assert_instance_of AST::Ruby::LocalVariableTargetNode, error.node
           end
 
           assert_any!(errors) do |error|
             assert_instance_of Diagnostic::Ruby::IncompatibleAssignment, error
-            assert_equal :ivasgn, error.node.type
+            assert_instance_of AST::Ruby::InstanceVariableTargetNode, error.node
           end
         end
       end
@@ -1520,11 +1518,11 @@ a, @b, c = tuple
         assert_equal 2, typing.errors.size
         assert_any typing.errors do |error|
           error.is_a?(Diagnostic::Ruby::IncompatibleAssignment) &&
-            error.node.type == :lvasgn
+            error.node.is_a?(AST::Ruby::LocalVariableTargetNode)
         end
         assert_any typing.errors do |error|
           error.is_a?(Diagnostic::Ruby::IncompatibleAssignment) &&
-            error.node.type == :ivasgn
+            error.node.is_a?(AST::Ruby::InstanceVariableTargetNode)
         end
 
         assert_equal parse_type("::String"), pair.context.type_env[:a]
@@ -1586,13 +1584,13 @@ a, @b, c = x
         assert_typing_error(typing, size: 2) do |errors|
           assert_any!(errors) do |error|
             assert_instance_of Diagnostic::Ruby::IncompatibleAssignment, error
-            assert_equal :lvasgn, error.node.type
+            assert_instance_of AST::Ruby::LocalVariableTargetNode, error.node
             assert_equal parse_type("::Integer?"), error.rhs_type
           end
 
           assert_any!(errors) do |error|
             assert_instance_of Diagnostic::Ruby::IncompatibleAssignment, error
-            assert_equal :ivasgn, error.node.type
+            assert_instance_of AST::Ruby::InstanceVariableTargetNode, error.node
             assert_equal parse_type("::Integer?"), error.rhs_type
           end
         end
@@ -1869,7 +1867,7 @@ b += 3
         assert_typing_error typing, size: 1
         typing_errors_except_untyped_receiver(typing)[0].tap do |error|
           assert_instance_of Diagnostic::Ruby::ArgumentTypeMismatch, error
-          assert_equal dig(source.node, 2, 2), error.node
+          assert_equal dig(source.node, 2, :value), error.node
         end
 
         assert_equal parse_type("untyped"), context.type_env[:b]
@@ -3072,12 +3070,12 @@ EOF
       with_standard_construction(checker, source) do |construction, typing|
         construction.synthesize(source.node)
 
-        typing.errors.find {|error| error.node == dig(source.node, 1, 1) }.tap do |error|
+        typing.errors.find {|error| error.node == dig(source.node, 1, :statements) }.tap do |error|
           assert_instance_of Diagnostic::Ruby::IncompatibleAnnotation, error
           assert_equal :x, error.var_name
         end
 
-        typing.errors.find {|error| error.node == dig(source.node, 1, 2) }.tap do |error|
+        typing.errors.find {|error| error.node == dig(source.node, 1, :subsequent, :statements) }.tap do |error|
           assert_instance_of Diagnostic::Ruby::IncompatibleAnnotation, error
           assert_equal :x, error.var_name
         end
@@ -3321,7 +3319,7 @@ EOF
         assert_equal 1, typing.errors.size
         typing.errors[0].yield_self do |error|
           assert_instance_of Diagnostic::Ruby::UnreachableValueBranch, error
-          assert_equal error.node, dig(source.node, 1, 2)
+          assert_equal error.node, dig(source.node, 1, :else_clause)
         end
 
         assert_equal parse_type("::String | ::Integer"), pair.type
@@ -3393,7 +3391,7 @@ EOF
         assert_typing_error typing, size: 1 do |errors|
           errors[0].tap do |error|
             assert_instance_of Diagnostic::Ruby::UnsupportedSyntax, error
-            assert_equal :splat, error.node.type
+            assert_instance_of AST::Ruby::SplatNode, error.node
           end
         end
       end
@@ -3622,7 +3620,7 @@ EOF
 
         assert_equal parse_type("::Integer?"), pair.type
         assert_equal parse_type("::Integer?"), pair.context.type_env[:z]
-        assert_equal parse_type("::Integer?"), typing.call_of(node: dig(source.node, 1, 1)).return_type
+        assert_equal parse_type("::Integer?"), typing.call_of(node: dig(source.node, 1, :value)).return_type
       end
     end
   end
@@ -3669,7 +3667,7 @@ EOF
 
         typing.errors[0].tap do |error|
           assert_instance_of Diagnostic::Ruby::IncompatibleAnnotation, error
-          assert_equal dig(source.node, 1, 1, 1), error.node
+          assert_equal dig(source.node, 1, :conditions, 0, :statements), error.node
         end
 
         assert_equal parse_type("::Integer?"), pair.type
@@ -5590,9 +5588,9 @@ end
 EOF
 
       with_standard_construction(checker, source) do |construction, typing|
-        class_constr = construction.for_class(source.node, RBS::TypeName.parse("::WithSingleton"), nil)
-        type, _ = class_constr.synthesize(dig(source.node, 2, 0))
-        sclass_constr = class_constr.for_sclass(dig(source.node, 2), type)
+        class_constr = construction.for_class(dig(source.node, 0), RBS::TypeName.parse("::WithSingleton"), nil)
+        type, _ = class_constr.synthesize(dig(source.node, 0, :body, 0, :expression))
+        sclass_constr = class_constr.for_sclass(dig(source.node, 0, :body, 0), type)
 
         module_context = sclass_constr.context.module_context
 
@@ -5650,8 +5648,8 @@ end
       RUBY
 
       with_standard_construction(checker, source) do |construction, typing|
-        type, _ = construction.synthesize(dig(source.node, 0))
-        sclass_constr = construction.for_sclass(dig(source.node), type)
+        type, _ = construction.synthesize(dig(source.node, 0, :expression))
+        sclass_constr = construction.for_sclass(dig(source.node, 0), type)
 
         module_context = sclass_constr.context.module_context
 
@@ -5814,17 +5812,17 @@ end
 
         assert_any!(typing.errors) do |error|
           assert_instance_of Diagnostic::Ruby::FallbackAny, error
-          assert_equal :cvasgn, error.node.type
+          assert_instance_of AST::Ruby::ClassVariableWriteNode, error.node
         end
 
         assert_any!(typing.errors) do |error|
           assert_instance_of Diagnostic::Ruby::FallbackAny, error
-          assert_equal :cvar, error.node.type
+          assert_instance_of AST::Ruby::ClassVariableReadNode, error.node
         end
 
         assert_any!(typing.errors) do |error|
           assert_instance_of Diagnostic::Ruby::IncompatibleAssignment, error
-          assert_equal :cvasgn, error.node.type
+          assert_instance_of AST::Ruby::ClassVariableWriteNode, error.node
         end
       end
     end
@@ -6766,14 +6764,14 @@ x = a.foo(1)
 
         assert_no_error typing
 
-        dig(source.node, 1, 1).tap do |node|
+        dig(source.node, 1, :value).tap do |node|
           # a.foo(1)
           call = typing.call_of(node: node)
           assert_instance_of MethodCall::Untyped, call
         end
 
         assert_equal parse_type("untyped"), constr.context.type_env[:x]
-        assert_equal parse_type("::Integer"), typing.type_of(node: dig(source.node, 1, 1, 2))
+        assert_equal parse_type("::Integer"), typing.type_of(node: dig(source.node, 1, :value, :arguments, 0))
       end
     end
   end
@@ -6793,7 +6791,7 @@ y = b.foo(2)
       with_standard_construction(checker, source) do |construction, typing|
         _, constr = construction.synthesize(source.node)
 
-        dig(source.node, 1, 1).tap do |a_foo|
+        dig(source.node, 1, :value).tap do |a_foo|
           error = typing.errors.find {|error| error.node == a_foo }
           assert_instance_of Diagnostic::Ruby::NoMethod, error
 
@@ -6801,7 +6799,7 @@ y = b.foo(2)
           assert_instance_of MethodCall::NoMethodError, call
         end
 
-        dig(source.node, 3, 1).tap do |b_foo|
+        dig(source.node, 3, :value).tap do |b_foo|
           error = typing.errors.find {|error| error.node == b_foo }
           assert_instance_of Diagnostic::Ruby::NoMethod, error
 
@@ -6812,8 +6810,8 @@ y = b.foo(2)
         assert_equal parse_type("untyped"), constr.context.type_env[:x]
         assert_equal parse_type("untyped"), constr.context.type_env[:y]
 
-        assert_equal parse_type("::Integer"), typing.type_of(node: dig(source.node, 1, 1, 2))
-        assert_equal parse_type("::Integer"), typing.type_of(node: dig(source.node, 3, 1, 2))
+        assert_equal parse_type("::Integer"), typing.type_of(node: dig(source.node, 1, :value, :arguments, 0))
+        assert_equal parse_type("::Integer"), typing.type_of(node: dig(source.node, 3, :value, :arguments, 0))
       end
     end
   end
@@ -6835,12 +6833,12 @@ z = SendTest.new().foo()
 
         assert_equal 2, typing.errors.size
 
-        dig(source.node, 0, 1).tap do |call_node|
+        dig(source.node, 0, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Typed, call
         end
 
-        dig(source.node, 1, 1).tap do |call_node|
+        dig(source.node, 1, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Error, call
 
@@ -6848,7 +6846,7 @@ z = SendTest.new().foo()
           assert_instance_of Diagnostic::Ruby::ArgumentTypeMismatch, call.errors[0]
         end
 
-        dig(source.node, 2, 1).tap do |call_node|
+        dig(source.node, 2, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Error, call
 
@@ -6888,12 +6886,12 @@ end
 
         assert_equal 2, typing.errors.size
 
-        dig(source.node, 1, 1).tap do |call_node|
+        dig(source.node, 1, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Typed, call
         end
 
-        dig(source.node, 2, 1).tap do |call_node|
+        dig(source.node, 2, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Error, call
 
@@ -6901,7 +6899,7 @@ end
           assert_instance_of Diagnostic::Ruby::ArgumentTypeMismatch, call.errors[0]
         end
 
-        dig(source.node, 3, 1).tap do |call_node|
+        dig(source.node, 3, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Error, call
 
@@ -6938,7 +6936,7 @@ z = test.foo()
 
         # assert_equal 4, typing.errors.size
 
-        dig(source.node, 1, 1).tap do |call_node|
+        dig(source.node, 1, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Error, call
 
@@ -6946,14 +6944,14 @@ z = test.foo()
           assert_instance_of Diagnostic::Ruby::RequiredBlockMissing, call.errors[0]
         end
 
-        dig(source.node, 2, 1).tap do |call_node|
+        dig(source.node, 2, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Error, call
 
           assert_equal 2, call.errors.size
         end
 
-        dig(source.node, 3, 1).tap do |call_node|
+        dig(source.node, 3, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Error, call
 
@@ -6993,7 +6991,7 @@ y = test.bar("foo")      # With a constraint: String <: A
 
         assert_equal 2, typing.errors.size
 
-        dig(source.node, 1, 1).tap do |call_node|
+        dig(source.node, 1, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Error, call
 
@@ -7003,7 +7001,7 @@ y = test.bar("foo")      # With a constraint: String <: A
           assert_instance_of Diagnostic::Ruby::RequiredBlockMissing, call.errors[0]
         end
 
-        dig(source.node, 2, 1).tap do |call_node|
+        dig(source.node, 2, :value).tap do |call_node|
           call = typing.call_of(node: call_node)
           assert_instance_of MethodCall::Error, call
 
@@ -7317,13 +7315,12 @@ Nested::Consta::Nt = _ = 30
       with_standard_construction(checker, source) do |construction, typing|
         construction.synthesize(source.node)
 
-        typing.type_of(node: dig(source.node, 0, 0, 0, 0))
-        typing.type_of(node: dig(source.node, 0, 0, 0))
-        typing.type_of(node: dig(source.node, 0, 0))
+        typing.type_of(node: dig(source.node, 0, :parent, :parent))
+        typing.type_of(node: dig(source.node, 0, :parent))
         typing.type_of(node: dig(source.node, 0))
 
-        typing.type_of(node: dig(source.node, 1, 0, 0))
-        typing.type_of(node: dig(source.node, 1, 0))
+        typing.type_of(node: dig(source.node, 1, :target, :parent, :parent))
+        typing.type_of(node: dig(source.node, 1, :target, :parent))
         typing.type_of(node: dig(source.node, 1))
       end
     end
@@ -7354,17 +7351,16 @@ end
         construction.synthesize(source.node)
 
         dig(source.node, 0).tap do |klass|
-          typing.type_of(node: dig(klass, 0, 0, 0))
-          typing.type_of(node: dig(klass, 0, 0))
-          typing.type_of(node: dig(klass, 0))
+          typing.type_of(node: dig(klass, :constant_path, :parent))
+          typing.type_of(node: dig(klass, :constant_path))
 
-          typing.type_of(node: dig(klass, 1, 0))
-          typing.type_of(node: dig(klass, 1))
+          typing.type_of(node: dig(klass, :superclass, :parent))
+          typing.type_of(node: dig(klass, :superclass))
         end
 
         dig(source.node, 1).tap do |mod|
-          typing.type_of(node: dig(mod, 0, 0))
-          typing.type_of(node: dig(mod, 0))
+          typing.type_of(node: dig(mod, :constant_path, :parent))
+          typing.type_of(node: dig(mod, :constant_path))
         end
       end
     end
@@ -10922,7 +10918,7 @@ z = AppTest.new.foo(1, 2) #$ Integer, Integer, String
 
         assert_all!(typing.errors) do |error|
           assert_operator error, :is_a?, Diagnostic::Ruby::NoMethod
-          assert_instance_of Parser::Source::Range, error.location
+          assert_instance_of RBS::Location, error.location
         end
       end
     end

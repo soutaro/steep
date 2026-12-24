@@ -8,7 +8,10 @@ class LSPFormatterTest < Minitest::Test
   LSPFormatter = Diagnostic::LSPFormatter
 
   def node
-    ::Parser::Ruby33.parse("1+2")
+    buffer = RBS::Buffer.new(name: Pathname("test.rb"), content: "1+2")
+    location = RBS::Location.new(buffer, 0, 3)
+
+    AST::Ruby::NilNode.new(location: AST::Ruby::Node::Location.new(expression: location))
   end
 
   def test_severity_for

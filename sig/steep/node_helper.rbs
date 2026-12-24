@@ -1,14 +1,21 @@
-use Parser::AST::Node
-use Parser::AST::_Condition, Parser::AST::_Ternary, Parser::AST::_Keyword, Parser::AST::_RescueBody, Parser::AST::_Send
-use Parser::Source::Map
+use Steep::AST::Ruby::*
 
 module Steep
   module NodeHelper
-    def each_child_node: (Parser::AST::Node) -> Enumerator[Parser::AST::Node, void]
-                       | (Parser::AST::Node) { (Parser::AST::Node) -> void } -> void
+    # The nodes that call a method, except `YieldNode`
+    type call_node = CallNode | SuperNode | ForwardingSuperNode
 
-    def each_descendant_node: (Parser::AST::Node) -> Enumerator[Parser::AST::Node, void]
-                            | (Parser::AST::Node) { (Parser::AST::Node) -> void } -> void
+    # The nodes that assign to multiple targets
+    type multiple_target_node = MultiWriteNode | MultiTargetNode
+
+    # The body of a definition, a block, or a lambda
+    #
+    # It is `BeginNode` if the body has `rescue`, `else`, or `ensure`.
+    #
+    type body_node = StatementsNode | BeginNode
+
+    def each_descendant_node: (Node) -> Enumerator[Node, void]
+                            | (Node) { (Node) -> void } -> void
 
     # Yields the `break` and `next` nodes that jump from the block or the loop which has given node in its body
     #
@@ -17,85 +24,76 @@ module Steep
     # The jumps in the nested blocks, loops, and definitions are skipped,
     # because `TypeConstruction` type checks them with the `BreakContext` of their own.
     #
-    def each_jump_node: (Parser::AST::Node) -> Enumerator[Parser::AST::Node, void]
-                      | (Parser::AST::Node) { (Parser::AST::Node) -> void } -> void
+    def each_jump_node: (Node) -> Enumerator[BreakNode | NextNode, void]
+                      | (Node) { (BreakNode | NextNode) -> void } -> void
 
-    # Returns true if given node is a syntactic-value node
+    # Returns `true` if the evaluation of the node has no side effect and always results in the same value
     #
-    def value_node?: (Parser::AST::Node) -> bool
+    def value_node?: (Node) -> bool
 
-    type condition_loc = Map & _Condition
-
-    type ternary_loc = Map & _Ternary
-
-    def deconstruct_if_node: (Node) -> [Node, Node?, Node?, condition_loc | ternary_loc]?
-
-    def deconstruct_if_node!: (Node) -> [Node, Node?, Node?, condition_loc | ternary_loc]
-
-    def test_if_node: (Node) { (Node, Node?, Node?, condition_loc | ternary_loc) -> bool } -> bool
-
-    type keyword_loc = Map & Parser::AST::_Keyword
-
-    def deconstruct_whileish_node: (Node) -> [Node, Node?, keyword_loc]?
-
-    def deconstruct_whileish_node!: (Node) -> [Node, Node?, keyword_loc]
-
-    def test_whileish_node: (Node) { (Node, Node?, keyword_loc) -> bool } -> bool
-
-    def deconstruct_case_node: (Node) -> [Node?, Array[Node], Node?, condition_loc]?
-
-    def deconstruct_case_node!: (Node) -> [Node?, Array[Node], Node?, condition_loc]
-
-    def test_case_node: (Node) { (Node?, Array[Node], Node?, condition_loc) -> bool } -> bool
-
-    def deconstruct_when_node: (Node) -> [Array[Node], Node?, keyword_loc]?
-
-    def deconstruct_when_node!: (Node) -> [Array[Node], Node?, keyword_loc]
-
-    def test_when_node: (Node) { (Array[Node], Node?, keyword_loc) -> bool } -> bool
-
-    def deconstruct_rescue_node: (Node) -> [Node?, Array[Node], Node?, condition_loc]?
-
-    def deconstruct_rescue_node!: (Node) -> [Node?, Array[Node], Node?, condition_loc]
-
-    def test_rescue_node: (Node) { (Node?, Array[Node], Node?, condition_loc) -> bool } -> bool
-
-    type rescue_body_loc = Map & _RescueBody
-
-    def deconstruct_resbody_node: (Node) -> [Node?, Node?, Node?, rescue_body_loc]?
-
-    def deconstruct_resbody_node!: (Node) -> [Node?, Node?, Node?, rescue_body_loc]
-
-    def test_resbody_node: (Node) { (Node?, Node?, Node?, rescue_body_loc) -> bool } -> bool
-
-    type send_loc = Map & _Send
-
-    def deconstruct_send_node: (Node) -> [Node?, Symbol, Array[Node], send_loc]?
-
-    def deconstruct_send_node!: (Node) -> [Node?, Symbol, Array[Node], send_loc]
-
-    def test_send_node: (Node) { (Node?, Symbol, Array[Node], send_loc) -> bool } -> bool
-
-    # Returns if given node allows calling private method
+    # Returns the literal type of the value of a literal
     #
-    # The node must be:
+    # Returns `nil` if the node is not a literal that has a literal type.
     #
-    # * A `send` node,
-    # * A `csend` node,
-    # * A `block` node, or
-    # * A `nblock` node
-    #
-    def private_send?: (Node) -> bool
+    def literal_type: (Node) -> AST::Types::Literal?
 
-    # Deconstruct sendish node and it's associated block node
+    # Returns the name of the local variable that the node reads
     #
-    # Receives a sequence of node tree where the leaf node comes first.
-    # If the first node is `send`, `csend`, `super`, or `zsuper`, it is the sendish node.
+    # Returns `nil` if the node is not the one to read a local variable.
     #
-    # If the next node is a `block` or `numblock` that is associated to the *sendish node*, it is the block node.
-    #
-    def deconstruct_sendish_and_block_nodes: (*Parser::AST::Node) -> [Parser::AST::Node, Parser::AST::Node?]?
+    def local_variable_name: (Node) -> Symbol?
 
-    def clone_node: (Node) -> Node
+    # Returns the nodes of the arguments that are given to a method, `super`, or `yield`
+    #
+    # The last one is `BlockArgumentNode` if the call has a block argument.
+    #
+    def call_arguments: (call_node | YieldNode) -> Array[Node]
+
+    # Returns the block that is given to a call, `{ ... }` or `do ... end`
+    #
+    # Returns `nil` if the call has a block argument like `&block`.
+    #
+    def literal_block: (call_node) -> BlockNode?
+
+    # Returns `true` if the call can call a private method
+    #
+    # It is a call without receiver, a call with `self` receiver, or a `super`.
+    #
+    def private_send?: (call_node) -> bool
+
+    # Returns the location of the method name in a call
+    #
+    # It is `[1]` of `foo[1]`, and the whole call if it has no name like `foo.()`.
+    #
+    def method_name_location: (Node) -> loc
+
+    # Returns the nodes that the values are assigned to
+    #
+    # `ImplicitRestNode`, which is the trailing `,` of `a, = foo`, is not included.
+    #
+    def multiple_targets: (multiple_target_node) -> Array[Node]
+
+    # Yields the `rescue` clauses of `begin`
+    #
+    def each_rescue_clause: (BeginNode) { (RescueNode) -> void } -> void
+                          | (BeginNode) -> Enumerator[RescueNode, void]
+
+    # Returns `true` if the body has nothing to evaluate
+    #
+    def empty_body?: (Node) -> bool
+
+    # Returns the last statements in the body, the one of the `ensure` clause for example
+    #
+    def last_statements: (body_node) -> StatementsNode
+
+    # Returns the range of the body of definitions, blocks, and lambdas, from the end of the header to the beginning of `end`
+    #
+    def body_range: (body_node) -> Range[Integer]
+
+    # Returns the statements that have the annotations for the `node`
+    #
+    # Returns `nil` if the node has no body.
+    #
+    def annotated_statements: (Node) -> StatementsNode?
   end
 end

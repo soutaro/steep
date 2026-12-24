@@ -419,6 +419,22 @@ class TypeCheckTest < Minitest::Test
 
   def test_defs_on_instance_instance_type: () -> untyped
 
+  def test_condition__operator_assignment: () -> untyped
+
+  def test_for__multiple_assignment: () -> untyped
+
+  def test_condition__regexp_references: () -> untyped
+
+  def test_singleton_method__optional_parameter_error_once: () -> untyped
+
+  def test_no_method__with_block_reports_arguments_once: () -> untyped
+
+  def test_break__multiple_values: () -> untyped
+
+  def test_no_method__location: () -> untyped
+
+  def test_operator_assignment__error_location: () -> untyped
+
   def test_untyped_receiver: () -> untyped
 
   def test_tuple_splat_into_core_methods: () -> untyped

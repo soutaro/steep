@@ -12,8 +12,8 @@ class IndexTest < Minitest::Test
     node_locations = Set.new(
       nodes.map do |node|
         [
-          [node.location.first_line, node.location.column],
-          [node.location.last_line, node.location.last_column]
+          [node.location.expression.start_line, node.location.expression.start_column],
+          [node.location.expression.end_line, node.location.expression.end_column]
         ]
       end
     )

@@ -56,7 +56,7 @@ module Steep
       type context = MethodContext | ModuleContext | TopLevelContext | UnknownContext
 
       class Base
-        attr_reader node: Parser::AST::Node
+        attr_reader node: AST::Ruby::Node
 
         attr_reader context: context
 
@@ -66,7 +66,7 @@ module Steep
 
         attr_reader receiver_type: AST::Types::t
 
-        def initialize: (node: Parser::AST::Node, context: context, method_name: Symbol, receiver_type: AST::Types::t, return_type: AST::Types::t) -> void
+        def initialize: (node: AST::Ruby::Node, context: context, method_name: Symbol, receiver_type: AST::Types::t, return_type: AST::Types::t) -> void
 
         def with_return_type: (AST::Types::t new_type) -> self
 
@@ -84,9 +84,9 @@ module Steep
 
         attr_reader method_decls: Set[MethodDecl]
 
-        def initialize: (node: Parser::AST::Node, context: context, method_name: Symbol, receiver_type: AST::Types::t, actual_method_type: Interface::MethodType, method_decls: Set[MethodDecl], return_type: AST::Types::t) -> void
+        def initialize: (node: AST::Ruby::Node, context: context, method_name: Symbol, receiver_type: AST::Types::t, actual_method_type: Interface::MethodType, method_decls: Set[MethodDecl], return_type: AST::Types::t) -> void
 
-        def update: (?node: Parser::AST::Node, ?return_type: AST::Types::t) -> self
+        def update: (?node: AST::Ruby::Node, ?return_type: AST::Types::t) -> self
 
         def pure?: () -> bool
 
@@ -101,14 +101,14 @@ module Steep
       end
 
       class Untyped < Base
-        def initialize: (node: Parser::AST::Node, context: context, method_name: Symbol) -> void
+        def initialize: (node: AST::Ruby::Node, context: context, method_name: Symbol) -> void
       end
 
       class NoMethodError < Base
         attr_reader error: Diagnostic::Ruby::NoMethod
 
         def initialize: (
-          node: Parser::AST::Node,
+          node: AST::Ruby::Node,
           context: context,
           method_name: Symbol,
           receiver_type: AST::Types::t,
@@ -122,7 +122,7 @@ module Steep
         attr_reader method_decls: Set[MethodDecl]
 
         def initialize: (
-          node: Parser::AST::Node,
+          node: AST::Ruby::Node,
           context: context,
           method_name: Symbol,
           receiver_type: AST::Types::t,

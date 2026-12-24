@@ -64,7 +64,7 @@ module Steep
       # Converts a type to an RBS type, or `nil` if the type has no RBS representation
       def rbs_type: (Subtyping::Check subtyping, AST::Types::t type) -> RBS::Types::t?
 
-      def cursor_in?: (Parser::Source::Range? location, line: Integer, column: Integer) -> bool
+      def cursor_in?: (AST::Ruby::loc? location, line: Integer, column: Integer) -> bool
     end
   end
 end

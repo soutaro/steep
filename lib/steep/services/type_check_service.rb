@@ -61,14 +61,8 @@ module Steep
             used_comments = Set[].compare_by_identity #: Set[Source::IgnoreRanges::ignore]
 
             typing.errors.each do |diagnostic|
-              case diagnostic.location
-              when ::Parser::Source::Range
-                if ignore = ignores.ignore?(diagnostic.location.first_line, diagnostic.location.last_line, diagnostic.diagnostic_code)
-                  used_comments << ignore
-                  next
-                end
-              when RBS::Location
-                if ignore = ignores.ignore?(diagnostic.location.start_line, diagnostic.location.end_line, diagnostic.diagnostic_code)
+              if location = diagnostic.location
+                if ignore = ignores.ignore?(location.start_line, location.end_line, diagnostic.diagnostic_code)
                   used_comments << ignore
                   next
                 end
@@ -372,8 +366,8 @@ module Steep
       rescue AnnotationParser::SyntaxError => exn
         error = Diagnostic::Ruby::AnnotationSyntaxError.new(message: exn.message, location: exn.location)
         SourceFile.with_syntax_error(path: path, content: text, error: error)
-      rescue ::Parser::SyntaxError => exn
-        error = Diagnostic::Ruby::SyntaxError.new(message: exn.message, location: (_ = exn).diagnostic.location)
+      rescue AST::Ruby::Builder::SyntaxError => exn
+        error = Diagnostic::Ruby::SyntaxError.new(message: exn.message, location: exn.location)
         SourceFile.with_syntax_error(path: path, content: text, error: error)
       rescue EncodingError => exn
         SourceFile.no_data(path: path, content: "")
@@ -447,7 +441,7 @@ module Steep
           typing: typing
         )
 
-        construction.synthesize(source.node) if source.node
+        construction.synthesize(source.node)
 
         typing
       end

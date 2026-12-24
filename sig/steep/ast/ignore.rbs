@@ -1,4 +1,4 @@
-use Parser::Source::Comment, RBS::Buffer, RBS::Location
+use Steep::AST::Ruby::Comment, RBS::Location
 
 module Steep
   module AST
@@ -23,7 +23,7 @@ module Steep
 
       type t = IgnoreStart | IgnoreEnd | IgnoreLine
 
-      def self.parse: (Comment, Buffer) -> t?
+      def self.parse: (Comment) -> t?
 
       class IgnoreStart
         attr_reader comment: Comment

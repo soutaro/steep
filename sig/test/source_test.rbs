@@ -1,6 +1,8 @@
 # Generated from test/source_test.rb with RBS::Inline
 
 class SourceTest < Minitest::Test
+  AST: untyped
+
   A: untyped
 
   T: untyped
@@ -88,4 +90,10 @@ class SourceTest < Minitest::Test
   def test_find_comment: () -> untyped
 
   def test_annotation_attached_to_block: () -> untyped
+
+  def test_parse__magic_comment_encoding: () -> untyped
+
+  def test_parse__invalid_byte_sequence: () -> untyped
+
+  def test_without_unrelated_defs__annotations_in_def: () -> untyped
 end
