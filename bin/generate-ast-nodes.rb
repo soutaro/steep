@@ -5,10 +5,12 @@
 # The nodes have the same structure as the nodes of Prism. This script reads the node definitions
 # of Prism, `config.yml` in the prism gem, and applies the differences declared below.
 #
-# It writes two files:
+# It writes the node classes and the methods of `Steep::AST::Ruby::Builder` that translate Prism nodes:
 #
 # * lib/steep/ast/ruby/nodes.rb
 # * sig/steep/ast/ruby/nodes.rbs
+# * lib/steep/ast/ruby/builder/generated.rb
+# * sig/steep/ast/ruby/builder/generated.rbs
 #
 
 require "erb"
@@ -86,6 +88,7 @@ module ASTNodeGenerator
   HEREDOC_BODY_FIELD = {
     "name" => "heredoc_body_loc",
     "type" => "location?",
+    "builder" => "heredoc_body_loc",
     "note" => "The body of a heredoc, from the line next to the opening to the closing. `nil` unless the node is a heredoc. " \
       "The `expression` of a heredoc is only its opening, like `<<~EOS`.",
   }
@@ -137,6 +140,51 @@ module ASTNodeGenerator
     },
   ]
 
+  # The nodes that `Builder` translates without a generated method
+  #
+  # They need the context of the parent node to have the ranges of their bodies.
+  #
+  HANDWRITTEN_NODES = %w[StatementsNode BeginNode RescueNode WhenNode InNode]
+
+  # The fields that `Builder` translates without generated code, in addition to `ALWAYS_PRESENT_BODIES`
+  #
+  # The generated method calls `Builder#<node>_<field>`, like `Builder#if_node_statements`.
+  #
+  BUILDER_FIELDS = {
+    # The bodies and the clauses, that need the ranges of the bodies
+    "ProgramNode" => %w[statements],
+    "ParenthesesNode" => %w[body],
+    "EmbeddedStatementsNode" => %w[statements],
+    "CaseNode" => %w[conditions],
+    "CaseMatchNode" => %w[conditions],
+    # The nodes that type assertion comments are not attached to
+    "AssocNode" => %w[key],
+    "ClassNode" => %w[constant_path superclass],
+    "ConstantPathWriteNode" => %w[target],
+    "ModuleNode" => %w[constant_path],
+    "DefNode" => %w[receiver parameters],
+    "MultiWriteNode" => %w[lefts rest rights],
+  }
+
+  # The fields that Prism 1 has in other names, or doesn't have
+  #
+  # The generated method calls `Builder::PrismCompat#<node>_<field>`, that returns the location with Prism 1 and 2.
+  #
+  PRISM_COMPAT_FIELDS = {
+    "ForwardingSuperNode" => %w[keyword_loc],
+    "MatchPredicateNode" => %w[keyword_loc],
+    "SymbolNode" => %w[content_loc],
+    "UnlessNode" => %w[unless_keyword_loc],
+    "UntilNode" => %w[until_keyword_loc end_keyword_loc],
+    "WhileNode" => %w[while_keyword_loc end_keyword_loc],
+  }
+
+  # The nodes that Prism 1 doesn't have
+  #
+  # The RBS of Prism 1 is used to type check Steep, and the nodes are `untyped` in the generated RBS.
+  #
+  PRISM_2_NODES = %w[NoBlockParameterNode]
+
   VALUE_TYPES = {
     "constant" => "Symbol",
     "constant?" => "Symbol?",
@@ -157,9 +205,45 @@ module ASTNodeGenerator
       @rbs = definition["rbs"]
       @equality = definition.fetch("equality", true)
       @note = definition["note"]
+      @builder = definition["builder"]
       # A `kind` of Prism is one or more names of node classes, or a description like `non-void expression`
       kinds = Array(definition["kind"]).reject { DROPPED_NODES.include?(_1) }
       @kinds = kinds.all? { node_names.include?(_1) } ? kinds : []
+      @pattern = kinds.include?("pattern expression")
+    end
+
+    # Returns `true` if the field has nodes of any class that are expressions
+    #
+    # A node in the field can be replaced with a `TypeAssertionNode` or `TypeApplicationNode`.
+    #
+    def expression?
+      node? && kinds.empty? && !@pattern
+    end
+
+    # The Ruby code that gives the value of the field from the Prism node `node`
+    def builder_code(node)
+      if node.builder_fields.include?(name)
+        return "#{node.type}_#{name}(node)"
+      end
+
+      return "#{@builder}(node)" if @builder
+
+      source = node.prism_compat_fields.include?(name) ? "#{node.type}_#{name}(node)" : "node.#{name}"
+
+      case type
+      when "node"
+        expression? ? "convert_expression(#{source})" : "convert(#{source})"
+      when "node?"
+        expression? ? "convert_optional_expression(#{source})" : "convert_optional(#{source})"
+      when "node[]"
+        expression? ? "convert_expressions(#{source})" : "convert_all(#{source})"
+      when "location"
+        "loc(#{source})"
+      when "location?"
+        "optional_loc(#{source})"
+      else
+        source
+      end
     end
 
     def location?
@@ -248,6 +332,29 @@ module ASTNodeGenerator
 
     def location_class
       location_fields.empty? ? "Node::Location" : "Location"
+    end
+
+    # Returns `true` if `Builder` has a generated method for the node
+    def generated_builder?
+      prism_name && !HANDWRITTEN_NODES.include?(name) ? true : false
+    end
+
+    def builder_fields
+      ALWAYS_PRESENT_BODIES.fetch(name, []) + BUILDER_FIELDS.fetch(name, [])
+    end
+
+    def prism_compat_fields
+      PRISM_COMPAT_FIELDS.fetch(name, [])
+    end
+
+    def prism_type
+      PRISM_2_NODES.include?(name) ? "untyped" : "Prism::#{prism_name}"
+    end
+
+    # The Ruby code that gives the flags from the Prism node `node`
+    def builder_flags_code
+      flags or raise
+      flags.values.map { "(node.#{flags.predicate(_1)} ? #{flags.name}::#{_1} : 0)" }
     end
 
     def parameters
@@ -511,15 +618,72 @@ module ASTNodeGenerator
     end
   ERB
 
+  BUILDER_RUBY_TEMPLATE = <<~'ERB'
+    # This file is generated by `bin/generate-ast-nodes.rb`. Do not edit it by hand.
+
+    module Steep
+      module AST
+        module Ruby
+          class Builder
+    <%- nodes.select(&:generated_builder?).each_with_index do |node, index| -%>
+    <%- unless index == 0 -%>
+
+    <%- end -%>
+            def visit_<%= node.type %>(node)
+              <%= node.name %>.new(
+    <%- node.value_fields.each do |field| -%>
+                <%= field.name %>: <%= field.builder_code(node) %>,
+    <%- end -%>
+    <%- if node.flags -%>
+                flags: <%= node.builder_flags_code.join(" |\n              ") %>,
+    <%- end -%>
+    <%- if node.location_fields.empty? -%>
+                location: Node::Location.new(expression: expression_loc(node))
+    <%- else -%>
+                location: <%= node.name %>::Location.new(
+                  expression: expression_loc(node),
+    <%- node.location_fields.each_with_index do |field, i| -%>
+                  <%= field.attr_name %>: <%= field.builder_code(node) %><%= "," unless i == node.location_fields.size - 1 %>
+    <%- end -%>
+                )
+    <%- end -%>
+              )
+            end
+    <%- end -%>
+          end
+        end
+      end
+    end
+  ERB
+
+  BUILDER_RBS_TEMPLATE = <<~'ERB'
+    # This file is generated by `bin/generate-ast-nodes.rb`. Do not edit it by hand.
+
+    module Steep
+      module AST
+        module Ruby
+          class Builder
+    <%- nodes.select(&:generated_builder?).each do |node| -%>
+            def visit_<%= node.type %>: (<%= node.prism_type %> node) -> <%= node.name %>
+    <%- end -%>
+          end
+        end
+      end
+    end
+  ERB
+
   def self.run
     flags, nodes = load
 
     {
       "lib/steep/ast/ruby/nodes.rb" => RUBY_TEMPLATE,
       "sig/steep/ast/ruby/nodes.rbs" => RBS_TEMPLATE,
+      "lib/steep/ast/ruby/builder/generated.rb" => BUILDER_RUBY_TEMPLATE,
+      "sig/steep/ast/ruby/builder/generated.rbs" => BUILDER_RBS_TEMPLATE,
     }.each do |path, template|
+      (ROOT + path).dirname.mkpath
       (ROOT + path).write(render(template, flags, nodes))
-      puts "Generated #{path}: #{nodes.size} nodes"
+      puts "Generated #{path}"
     end
   end
 end
