@@ -39,11 +39,11 @@ module Steep
           else
             def symbol_node_content_loc(node)
               content = node.value_loc
+              content_start = node.opening_loc&.end_offset || node.start_offset
 
-              if content.nil? || content.start_offset < node.start_offset
+              if content.nil? || content.start_offset < content_start
                 # Prism 1 doesn't have the correct location of the content of `:""`
-                opening = node.opening_loc
-                node.location.copy(start_offset: opening ? opening.end_offset : node.start_offset, length: 0)
+                node.location.copy(start_offset: content_start, length: 0)
               else
                 content
               end
