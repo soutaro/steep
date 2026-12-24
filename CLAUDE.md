@@ -49,7 +49,8 @@ rake rbs:generate
 # Watch and regenerate RBS signatures
 rake rbs:watch
 
-# Regenerate the Ruby AST node classes and their RBS (lib/steep/ast/ruby/nodes.rb, sig/steep/ast/ruby/nodes.rbs)
+# Regenerate the Ruby AST node classes, the methods of the builder that translate Prism nodes, and their RBS
+# (nodes.rb and builder/generated.rb in lib/steep/ast/ruby, and the .rbs files in sig/steep/ast/ruby)
 bundle exec ruby bin/generate-ast-nodes.rb
 
 # Install gem locally
