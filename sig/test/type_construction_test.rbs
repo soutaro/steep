@@ -345,7 +345,25 @@ class TypeConstructionTest < Minitest::Test
 
   def test_case_exhaustive_else: () -> untyped
 
+  def test_def_with_splat_anonymous_forwarding: () -> untyped
+
   def test_def_with_splat_kwargs: () -> untyped
+
+  def test_def_with_splat_kwargs_anonymous_forwarding: () -> untyped
+
+  def test_def_with_splat_kwargs_block_anonymous_forwarding: () -> untyped
+
+  def test_array_with_anonymous_forwarding: () -> untyped
+
+  def test_hash_with_anonymous_forwarding: () -> untyped
+
+  def test_def_with_untyped_params_anonymous_forwarding: () -> untyped
+
+  def test_forwarded_restarg_without_rest_param: () -> untyped
+
+  def test_forwarded_kwrestarg_without_kwrest_param: () -> untyped
+
+  def test_def_with_mismatched_params_anonymous_forwarding: () -> untyped
 
   def test_splat_kw_args: () -> untyped
 
