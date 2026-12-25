@@ -339,19 +339,12 @@ module Steep
             [truthy_result, falsy_result]
           end
 
-        when AST::Types::Logic::ReceiverIsArg, AST::Types::Logic::ReceiverIdenticalToArg
-          identity = type.is_a?(AST::Types::Logic::ReceiverIdenticalToArg)
-
-          if receiver && (arg = arguments[0]) && (results = evaluate_tuple_size_equality(env: env, receiver: receiver, arg: arg))
-            results
-          elsif receiver && (arg = arguments[0])
+        when AST::Types::Logic::ReceiverIsArg
+          if receiver && (arg = arguments[0])
             receiver_type = typing.type_of(node: receiver)
             arg_type = factory.deep_expand_alias(typing.type_of(node: arg))
 
             if arg_type.is_a?(AST::Types::Name::Singleton)
-              # `x.eql?(String)` and `x.equal?(String)` test if `x` is the class object, not an instance of it
-              return if identity || method == :eql?
-
               truthy_type, falsy_type = type_case_select(receiver_type, arg_type.name)
               truthy_env, falsy_env = refine_node_type(
                 env: env,
@@ -367,7 +360,18 @@ module Steep
               falsy_result.unreachable! unless falsy_type
 
               [truthy_result, falsy_result]
-            elsif (truthy_types, falsy_types = literal_var_type_case_select(arg, receiver_type, for_receiver: true, identity: identity))
+            end
+          end
+
+        when AST::Types::Logic::ReceiverEqualsArg, AST::Types::Logic::ReceiverIdenticalToArg
+          identity = type.is_a?(AST::Types::Logic::ReceiverIdenticalToArg)
+
+          if receiver && (arg = arguments[0]) && (results = evaluate_tuple_size_equality(env: env, receiver: receiver, arg: arg))
+            results
+          elsif receiver && (arg = arguments[0])
+            receiver_type = typing.type_of(node: receiver)
+
+            if (truthy_types, falsy_types = literal_var_type_case_select(arg, receiver_type, for_receiver: true, identity: identity))
               # Handle literal equality: receiver == literal_value
               truthy_env, falsy_env = refine_node_type(
                 env: env,

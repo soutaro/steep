@@ -3411,7 +3411,7 @@ class TypeCheckTest < Minitest::Test
     )
   end
 
-  def test_type_narrowing__class_object_with_eql_and_equal
+  def test_type_narrowing__class_object_equality
     run_type_check_test(
       signatures: {
         "a.rbs" => <<~RBS
@@ -3447,9 +3447,16 @@ class TypeCheckTest < Minitest::Test
               m.instance_methods
             end
 
-            # `v` is never an instance of `String` here, because `eql?` compares it with the class object
+            # `v` is not narrowed to an instance of `String`, because it is compared with the class object
             v = a.value
             if v.eql?(String)
+              v.unknown
+            else
+              v.unknown
+            end
+
+            v = a.value
+            if v == String
               v.unknown
             else
               v.unknown
@@ -3477,6 +3484,26 @@ class TypeCheckTest < Minitest::Test
                 character: 6
               end:
                 line: 29
+                character: 13
+            severity: ERROR
+            message: Type `(::String | ::Integer)` does not have method `unknown`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 34
+                character: 6
+              end:
+                line: 34
+                character: 13
+            severity: ERROR
+            message: Type `(::String | ::Integer)` does not have method `unknown`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 36
+                character: 6
+              end:
+                line: 36
                 character: 13
             severity: ERROR
             message: Type `(::String | ::Integer)` does not have method `unknown`
