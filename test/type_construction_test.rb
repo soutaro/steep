@@ -6345,6 +6345,74 @@ end
     end
   end
 
+  def test_logic_class_is_ancestor__direct_instance
+    with_checker(<<-RBS) do |checker|
+class Module
+  def <: (Module) -> bool?
+  def <=: (Module) -> bool?
+end
+class LogicBase
+end
+class LogicFoo < LogicBase
+end
+module LogicMod
+end
+    RBS
+      source = parse_ruby(<<-RUBY)
+# @type var literal: 1 | String
+literal = _ = nil
+literal.class < Integer ? nil : literal.literal_strict
+literal.class <= Integer ? nil : literal.literal
+
+# @type var tuple: [Integer, String] | String
+tuple = _ = nil
+tuple.class < Array ? nil : tuple.tuple_strict
+tuple.class <= Array ? nil : tuple.tuple
+
+# @type var record: { id: Integer } | String
+record = _ = nil
+record.class < Hash ? nil : record.record_strict
+record.class <= Hash ? nil : record.record
+
+# @type var proc_: ^() -> void | String
+proc_ = _ = nil
+proc_.class < Proc ? nil : proc_.proc_strict
+proc_.class <= Proc ? nil : proc_.proc_
+
+# @type var base: (LogicBase & LogicMod) | String
+base = _ = nil
+base.class < LogicBase ? nil : base.base_strict
+base.class <= LogicBase ? nil : base.base
+
+# @type var foo: (LogicFoo & LogicMod) | String
+foo = _ = nil
+foo.class < LogicBase ? nil : foo.foo_strict
+      RUBY
+
+      with_standard_construction(checker, source) do |construction, typing|
+        construction.synthesize(source.node)
+
+        assert_all!(typing.errors) { assert_instance_of Diagnostic::Ruby::NoMethod, _1 }
+        assert_equal(
+          {
+            literal_strict: "(1 | ::String)",
+            literal: "::String",
+            tuple_strict: "([::Integer, ::String] | ::String)",
+            tuple: "::String",
+            record_strict: "({ :id => ::Integer } | ::String)",
+            record: "::String",
+            proc_strict: "(^() -> void | ::String)",
+            proc_: "::String",
+            base_strict: "((::LogicBase & ::LogicMod) | ::String)",
+            base: "::String",
+            foo_strict: "::String"
+          },
+          typing.errors.to_h { [_1.method, _1.type.to_s] }
+        )
+      end
+    end
+  end
+
   def test_logic_value
     with_checker(<<-RBS) do |checker|
     RBS

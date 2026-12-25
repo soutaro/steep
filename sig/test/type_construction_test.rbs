@@ -567,6 +567,8 @@ class TypeConstructionTest < Minitest::Test
 
   def test_logic_class_is_ancestor: () -> untyped
 
+  def test_logic_class_is_ancestor__direct_instance: () -> untyped
+
   def test_logic_value: () -> untyped
 
   def test_logic_not: () -> untyped

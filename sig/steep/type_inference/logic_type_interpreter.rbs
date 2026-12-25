@@ -155,6 +155,9 @@ module Steep
       # Narrows `object` in `object.class < klass` (`strict: true`) or `object.class <= klass` (`strict: false`)
       def class_comparison_select: (AST::Types::t `type`, RBS::TypeName klass, strict: bool) -> [AST::Types::t?, AST::Types::t?]
 
+      # Returns `true` if a direct instance of the class of `instance_type` may have `type`, given that `type` is a subtype of `instance_type`
+      def direct_instance_type?: (AST::Types::t `type`, AST::Types::t instance_type) -> bool
+
       def type_case_select: (AST::Types::t `type`, RBS::TypeName klass) -> [AST::Types::t?, AST::Types::t?]
 
       def type_case_select0: (AST::Types::t `type`, RBS::TypeName klass) -> [Array[AST::Types::t], Array[AST::Types::t]]
