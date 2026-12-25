@@ -478,6 +478,12 @@ module Steep
       #
       def related_information_supported?: () -> bool
 
+      # Returns `true` if the client accepts `LocationLink`s for the goto request, based on the `initialize` params
+      #
+      # The response has `Location`s with the range of the name otherwise.
+      #
+      def link_supported?: (GotoResolver::kind kind) -> bool
+
       # Loads the project, starts the workers, and reports the steps as a work done progress
       def load_project: () -> void
 

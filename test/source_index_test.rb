@@ -90,16 +90,19 @@ end
 
         typing.source_index.constant_index[RBS::TypeName.parse("::Foo")].tap do |entry|
           assert_equal Set[dig(source.node, 0)].compare_by_identity, entry.definitions
+          assert_same source.node, entry.declaration(dig(source.node, 0))
           assert_empty entry.references
         end
 
         typing.source_index.constant_index[RBS::TypeName.parse("::Bar")].tap do |entry|
           assert_equal Set[dig(source.node, 2, 1, 0)].compare_by_identity, entry.definitions
+          assert_same dig(source.node, 2, 1), entry.declaration(dig(source.node, 2, 1, 0))
           assert_empty entry.references
         end
 
         typing.source_index.constant_index[RBS::TypeName.parse("::Foo::VERSION")].tap do |entry|
           assert_equal Set[dig(source.node, 2, 0)].compare_by_identity, entry.definitions
+          assert_same dig(source.node, 2, 0), entry.declaration(dig(source.node, 2, 0))
           assert_empty entry.references
         end
       end

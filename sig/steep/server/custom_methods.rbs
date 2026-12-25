@@ -157,12 +157,13 @@ module Steep
 
         type source = "rbs" | "ruby"
 
+        # `targetRange` is the range of the whole definition, like `class Foo ... end`, and `targetSelectionRange` is the
+        # range of the name in it, following `LocationLink` of LSP
+        #
         type location = {
           uri: String,
-          range: {
-            start: { line: Integer, character: Integer },
-            end: { line: Integer, character: Integer }
-          },
+          targetRange: TypeCheckDatabase::Location::lsp_range,
+          targetSelectionRange: TypeCheckDatabase::Location::lsp_range,
           source: source
         }
 
