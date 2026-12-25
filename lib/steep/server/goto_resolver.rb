@@ -8,7 +8,7 @@ module Steep
       end
 
       def goto(kind:, from:, result:)
-        locations = [] #: Array[location]
+        locations = [] #: Array[location_link]
 
         case kind
         when :definition, :implementation
@@ -155,11 +155,11 @@ module Steep
       end
 
       def definition_locations(name, source:)
-        filter_source(database.definitions(name.to_s), source).map { lsp_location(_1) }
+        filter_source(database.definitions(name.to_s), source).map { location_link(_1) }
       end
 
       def method_definition_locations(name, source:)
-        method_definitions(name, source: source).map { lsp_location(_1) }
+        method_definitions(name, source: source).map { location_link(_1) }
       end
 
       def method_definitions(name, source: nil)
@@ -180,8 +180,12 @@ module Steep
         end
       end
 
-      def lsp_location(location)
-        { uri: PathHelper.to_uri(location.path).to_s, range: location.lsp_range }
+      def location_link(location)
+        {
+          targetUri: PathHelper.to_uri(location.path).to_s,
+          targetRange: location.lsp_full_range,
+          targetSelectionRange: location.lsp_range
+        }
       end
 
       def query_location(location)
@@ -193,7 +197,12 @@ module Steep
             "ruby"
           end #: CustomMethods::Query__Definition::source
 
-        { uri: PathHelper.to_uri(location.path).to_s, range: location.lsp_range, source: source }
+        {
+          uri: PathHelper.to_uri(location.path).to_s,
+          targetRange: location.lsp_full_range,
+          targetSelectionRange: location.lsp_range,
+          source: source
+        }
       end
     end
   end

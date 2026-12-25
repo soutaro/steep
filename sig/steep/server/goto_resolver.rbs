@@ -13,7 +13,15 @@ module Steep
     # * `Foo.new` falls back to `Foo#initialize` when there is no definition of `new`
     #
     class GotoResolver
-      type location = { uri: String, range: TypeCheckDatabase::Location::lsp_range }
+      # `LocationLink` of LSP
+      #
+      # `targetRange` is the range of the whole definition, and `targetSelectionRange` is the range of the name in it.
+      #
+      type location_link = {
+        targetUri: String,
+        targetRange: TypeCheckDatabase::Location::lsp_range,
+        targetSelectionRange: TypeCheckDatabase::Location::lsp_range
+      }
 
       # The goto request being answered
       type kind = :definition | :implementation | :type_definition
@@ -28,8 +36,8 @@ module Steep
 
       def initialize: (database: TypeCheckDatabase) -> void
 
-      # Returns the LSP locations for a goto request, given the result of `$/steep/source/symbol` and where the cursor is
-      def goto: (kind: kind, from: from, result: CustomMethods::Source__Symbol::result) -> Array[location]
+      # Returns the links to the definitions for a goto request, given the result of `$/steep/source/symbol` and where the cursor is
+      def goto: (kind: kind, from: from, result: InteractionProvider::SourceSymbol::result) -> Array[location_link]
 
       # Returns the result of `$/steep/query/definition` for a name string
       def query_definition: (String name_string) -> CustomMethods::Query__Definition::result
@@ -64,16 +72,16 @@ module Steep
       # Returns the absolute name of a class in the root namespace
       def builtin_name: (Symbol name) -> RBS::TypeName
 
-      def definition_locations: (RBS::TypeName | String name, source: TypeCheckDatabase::Location::source) -> Array[location]
+      def definition_locations: (RBS::TypeName | String name, source: TypeCheckDatabase::Location::source) -> Array[location_link]
 
-      def method_definition_locations: (String name, source: TypeCheckDatabase::Location::source) -> Array[location]
+      def method_definition_locations: (String name, source: TypeCheckDatabase::Location::source) -> Array[location_link]
 
       # Returns the definitions of a method, in the `source` if given, falling back to `#initialize` for `.new`
       def method_definitions: (String name, ?source: TypeCheckDatabase::Location::source?) -> Array[TypeCheckDatabase::Location]
 
       def filter_source: (Array[TypeCheckDatabase::Location] locations, TypeCheckDatabase::Location::source? source) -> Array[TypeCheckDatabase::Location]
 
-      def lsp_location: (TypeCheckDatabase::Location location) -> location
+      def location_link: (TypeCheckDatabase::Location location) -> location_link
 
       def query_location: (TypeCheckDatabase::Location location) -> CustomMethods::Query__Definition::location
     end

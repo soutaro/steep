@@ -17,7 +17,7 @@ class Steep::Server::GotoResolverTest < Minitest::Test
   RUBY_PATH = Pathname("/app/lib/customer.rb")
   RBS_PATH = Pathname("/app/sig/customer.rbs")
 
-  def entry(name, at:) #: TypeCheckDatabase::Entry
+  def entry(name, at:, full: nil) #: TypeCheckDatabase::Entry
     start_line, start_character, end_line, end_character = at
     TypeCheckDatabase::Entry.new(
       name: name,
@@ -25,7 +25,8 @@ class Steep::Server::GotoResolverTest < Minitest::Test
       start_line: start_line,
       start_character: start_character,
       end_line: end_line,
-      end_character: end_character
+      end_character: end_character,
+      full_range: full
     )
   end
 
@@ -36,18 +37,18 @@ class Steep::Server::GotoResolverTest < Minitest::Test
         target: :app,
         diagnostics: [],
         entries: [
-          entry("::Customer", at: [0, 6, 0, 14]),
-          entry("::Customer#initialize", at: [1, 6, 1, 16]),
-          entry("::Customer#name", at: [4, 6, 4, 10])
+          entry("::Customer", at: [0, 6, 0, 14], full: [0, 0, 7, 3]),
+          entry("::Customer#initialize", at: [1, 6, 1, 16], full: [1, 2, 2, 5]),
+          entry("::Customer#name", at: [4, 6, 4, 10], full: [4, 2, 6, 5])
         ]
       )
       database.update_rbs(
         path: RBS_PATH,
         target: :app,
         entries: [
-          entry("::Customer", at: [0, 6, 0, 14]),
-          entry("::Customer#initialize", at: [1, 6, 1, 16]),
-          entry("::Customer#name", at: [2, 6, 2, 10]),
+          entry("::Customer", at: [0, 6, 0, 14], full: [0, 0, 3, 3]),
+          entry("::Customer#initialize", at: [1, 6, 1, 16], full: [1, 2, 1, 28]),
+          entry("::Customer#name", at: [2, 6, 2, 10], full: [2, 2, 2, 24]),
           entry("::_Greeter", at: [5, 10, 5, 18]),
           entry("::greeting", at: [8, 5, 8, 13])
         ]
@@ -63,13 +64,13 @@ class Steep::Server::GotoResolverTest < Minitest::Test
     PathHelper.to_uri(path).to_s
   end
 
-  # Returns `[uri, start line]` pairs of the locations
+  # Returns `[uri, start line]` pairs of the links to the definitions
   def summarize(locations) #: Array[[String, Integer]]
-    locations.map { |location| [location[:uri], location[:range][:start][:line]] }
+    locations.map { |location| [location[:targetUri] || location[:uri], location[:targetSelectionRange][:start][:line]] }
   end
 
-  def result(constant: nil, type_name: nil, method_names: nil, type: nil) #: Steep::Server::CustomMethods::Source__Symbol::result
-    result = {} #: Steep::Server::CustomMethods::Source__Symbol::result
+  def result(constant: nil, type_name: nil, method_names: nil, type: nil) #: Steep::Server::InteractionProvider::SourceSymbol::result
+    result = {} #: Steep::Server::InteractionProvider::SourceSymbol::result
     result[:constant] = constant if constant
     result[:type_name] = type_name if type_name
     result[:method_names] = method_names if method_names
@@ -81,7 +82,14 @@ class Steep::Server::GotoResolverTest < Minitest::Test
     locations = resolver.goto(kind: :definition, from: :ruby, result: result(constant: "::Customer", method_names: ["::Customer#name"]))
 
     assert_equal [[uri(RBS_PATH), 0], [uri(RBS_PATH), 2]], summarize(locations)
-    assert_equal({ start: { line: 2, character: 6 }, end: { line: 2, character: 10 } }, locations[1][:range])
+    assert_equal(
+      {
+        targetUri: uri(RBS_PATH),
+        targetRange: { start: { line: 2, character: 2 }, end: { line: 2, character: 24 } },
+        targetSelectionRange: { start: { line: 2, character: 6 }, end: { line: 2, character: 10 } }
+      },
+      locations[1]
+    )
   end
 
   def test_definition_from_rbs_jumps_to_ruby
@@ -194,8 +202,21 @@ class Steep::Server::GotoResolverTest < Minitest::Test
     assert_equal "Customer#name", result[:name]
     assert_equal "instance_method", result[:kind]
     assert_equal(
-      [[uri(RUBY_PATH), 4, "ruby"], [uri(RBS_PATH), 2, "rbs"]],
-      result[:locations].map { |location| [location[:uri], location[:range][:start][:line], location[:source]] }
+      [
+        {
+          uri: uri(RUBY_PATH),
+          targetRange: { start: { line: 4, character: 2 }, end: { line: 6, character: 5 } },
+          targetSelectionRange: { start: { line: 4, character: 6 }, end: { line: 4, character: 10 } },
+          source: "ruby"
+        },
+        {
+          uri: uri(RBS_PATH),
+          targetRange: { start: { line: 2, character: 2 }, end: { line: 2, character: 24 } },
+          targetSelectionRange: { start: { line: 2, character: 6 }, end: { line: 2, character: 10 } },
+          source: "rbs"
+        }
+      ],
+      result[:locations]
     )
   end
 
