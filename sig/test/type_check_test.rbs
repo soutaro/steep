@@ -416,4 +416,8 @@ class TypeCheckTest < Minitest::Test
   def test_defs_on_instance_instance_type: () -> untyped
 
   def test_untyped_receiver: () -> untyped
+
+  def test_tuple_splat_into_core_methods: () -> untyped
+
+  def test_tuple_splat_args: () -> untyped
 end
