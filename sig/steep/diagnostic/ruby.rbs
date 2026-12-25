@@ -301,6 +301,11 @@ module Steep
         def header_line: () -> ::String
       end
 
+      %a{diagnostics--skip}
+      module MethodCallLocation
+        def self.of: (Parser::AST::Node) -> location?
+      end
+
       # A method call calls a method that is not defined on the receiver.
       #
       # ### Ruby code
@@ -325,6 +330,35 @@ module Steep
         attr_reader method: Symbol
 
         def initialize: (node: Parser::AST::Node, type: AST::Types::t, method: Symbol) -> void
+
+        def header_line: () -> ::String
+      end
+
+      # A method is called on a receiver of type `untyped`.
+      #
+      # The call is not type checked, and `steep stats` counts it as an untyped call.
+      #
+      # ### Ruby code
+      #
+      # ```ruby
+      # x = _ = 123
+      # x.foo
+      # ```
+      #
+      # ### Diagnostic
+      #
+      # ```
+      # test.rb:2:2: [error] Method `foo` is called on `untyped` receiver
+      # │ Diagnostic ID: Ruby::UntypedReceiver
+      # │
+      # └ x.foo
+      #     ~~~
+      # ```
+      #
+      class UntypedReceiver < Base
+        attr_reader method_name: Symbol
+
+        def initialize: (node: Parser::AST::Node, method_name: Symbol) -> void
 
         def header_line: () -> ::String
       end

@@ -20,9 +20,10 @@ class TypeCheckTest < Minitest::Test
   # @rbs code: Hash[String, String]
   # @rbs inline_code: Hash[String, String]
   # @rbs expectations: String?
+  # @rbs untyped_receiver: bool -- Report `Ruby::UntypedReceiver` diagnostics
   # @rbs &block: ? (Hash[String, Steep::Typing]) -> void
   # @rbs return: void
-  def run_type_check_test(signatures: {}, code: {}, inline_code: {}, expectations: nil, &block)
+  def run_type_check_test(signatures: {}, code: {}, inline_code: {}, expectations: nil, untyped_receiver: false, &block)
     typings = {}
 
     with_factory(signatures, inline_code, nostdlib: false) do |factory|
@@ -43,11 +44,14 @@ class TypeCheckTest < Minitest::Test
 
     yield typings if block_given?
 
-    formatter = Diagnostic::LSPFormatter.new()
+    config = untyped_receiver ? {} : { Diagnostic::Ruby::UntypedReceiver => nil }
+    formatter = Diagnostic::LSPFormatter.new(config)
 
     diagnostics = typings.transform_values do |typing|
-      typing.errors.map do |error|
-        Expectations::Diagnostic.from_lsp(formatter.format(error))
+      typing.errors.filter_map do |error|
+        if lsp = formatter.format(error)
+          Expectations::Diagnostic.from_lsp(lsp)
+        end
       end
     end
 
@@ -6727,6 +6731,68 @@ class TypeCheckTest < Minitest::Test
         ---
         - file: a.rb
           diagnostics: []
+      YAML
+    )
+  end
+
+  def test_untyped_receiver
+    run_type_check_test(
+      untyped_receiver: true,
+      signatures: {},
+      code: {
+        "a.rb" => <<~RUBY
+          x = _ = 123
+          x.foo
+          x.bar(1) { |y| y }
+          x&.baz
+          x + 1
+          123.to_s
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 2
+                character: 2
+              end:
+                line: 2
+                character: 5
+            severity: ERROR
+            message: Method `foo` is called on `untyped` receiver
+            code: Ruby::UntypedReceiver
+          - range:
+              start:
+                line: 3
+                character: 2
+              end:
+                line: 3
+                character: 5
+            severity: ERROR
+            message: Method `bar` is called on `untyped` receiver
+            code: Ruby::UntypedReceiver
+          - range:
+              start:
+                line: 4
+                character: 0
+              end:
+                line: 4
+                character: 6
+            severity: ERROR
+            message: Method `baz` is called on `untyped` receiver
+            code: Ruby::UntypedReceiver
+          - range:
+              start:
+                line: 5
+                character: 2
+              end:
+                line: 5
+                character: 3
+            severity: ERROR
+            message: Method `+` is called on `untyped` receiver
+            code: Ruby::UntypedReceiver
       YAML
     )
   end

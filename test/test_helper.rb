@@ -795,20 +795,28 @@ module TypeConstructionHelper
     yield construction, typing
   end
 
+  # `UntypedReceiver` is skipped here: the tests using these helpers check other diagnostics,
+  # and many of them call methods on `untyped` values only as scaffolding.
+  # @rbs (Typing) -> Array[Diagnostic::Ruby::Base]
+  def typing_errors_except_untyped_receiver(typing)
+    typing.errors.reject {|e| e.is_a?(Steep::Diagnostic::Ruby::UntypedReceiver) }
+  end
+
   def assert_no_error(typing)
     assert_instance_of Typing, typing
-    assert_predicate typing.errors.map {|e| e.header_line }, :empty?
+    assert_predicate typing_errors_except_untyped_receiver(typing).map {|e| e.header_line }, :empty?
   end
 
   # @rbs (Typing, ?size: Integer) ?{ (Array[Diagnostic]) -> void } -> void
   def assert_typing_error(typing, size: nil)
     assert_instance_of Typing, typing
 
-    messages = typing.errors.map {|e| e.header_line }
+    errors = typing_errors_except_untyped_receiver(typing)
+    messages = errors.map {|e| e.header_line }
 
     if size
       assert_equal size, messages.size, "errors=#{messages.inspect}"
-      yield(typing.errors) if block_given?
+      yield(errors) if block_given?
     else
       refute_empty messages
     end

@@ -406,16 +406,14 @@ RUBY
       core_test = service.typecheck_source(path: Pathname("test/core_test.rb"), target: project.targets.find { _1.name == :test }) or raise
 
       core.diagnostics.tap do |errors|
-        assert_any!(errors, size: 1) do |error|
-          assert_instance_of Diagnostic::Ruby::UnknownConstant, errors[0]
-          assert_equal :CoreTest, error.name
-        end
+        assert_equal [Diagnostic::Ruby::UnknownConstant, Diagnostic::Ruby::UntypedReceiver], errors.map(&:class)
+        assert_equal :CoreTest, errors[0].name
+        assert_equal :new, errors[1].method_name
       end
       main.diagnostics.tap do |errors|
-        assert_any!(errors, size: 1) do |error|
-          assert_instance_of Diagnostic::Ruby::UnknownConstant, errors[0]
-          assert_equal :CoreTest, error.name
-        end
+        assert_equal [Diagnostic::Ruby::UnknownConstant, Diagnostic::Ruby::UntypedReceiver], errors.map(&:class)
+        assert_equal :CoreTest, errors[0].name
+        assert_equal :new, errors[1].method_name
       end
       assert_equal [], core_test.diagnostics
     end

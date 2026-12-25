@@ -220,6 +220,11 @@ module TypeConstructionHelper
   # @rbs (Subtyping::Check, Source, ?cursor: untyped) { (TypeConstruction, Typing) -> void } -> void
   def with_standard_construction: (Subtyping::Check, Source, ?cursor: untyped) { (TypeConstruction, Typing) -> void } -> void
 
+  # `UntypedReceiver` is skipped here: the tests using these helpers check other diagnostics,
+  # and many of them call methods on `untyped` values only as scaffolding.
+  # @rbs (Typing) -> Array[Diagnostic::Ruby::Base]
+  def typing_errors_except_untyped_receiver: (Typing) -> Array[Diagnostic::Ruby::Base]
+
   def assert_no_error: (untyped typing) -> untyped
 
   # @rbs (Typing, ?size: Integer) ?{ (Array[Diagnostic]) -> void } -> void

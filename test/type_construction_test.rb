@@ -243,7 +243,7 @@ x.no_such_method
         construction.synthesize(source.node)
 
         assert_equal parse_type("untyped"), typing.type_of(node: source.node)
-        assert_empty typing.errors
+        assert_no_error typing
       end
     end
   end
@@ -1866,8 +1866,8 @@ b += 3
       with_standard_construction(checker, source) do |construction, typing|
         _, _, context = construction.synthesize(source.node)
 
-        assert_equal 1, typing.errors.size
-        typing.errors[0].tap do |error|
+        assert_typing_error typing, size: 1
+        typing_errors_except_untyped_receiver(typing)[0].tap do |error|
           assert_instance_of Diagnostic::Ruby::ArgumentTypeMismatch, error
           assert_equal dig(source.node, 2, 2), error.node
         end
@@ -6373,7 +6373,7 @@ end
 
       with_standard_construction(checker, source) do |construction, typing|
         construction.synthesize(source.node)
-        assert_equal 1, typing.errors.size
+        assert_typing_error typing, size: 1
       end
     end
   end
@@ -6415,7 +6415,7 @@ x + 2       # <= no error (x: untyped)
 
       with_standard_construction(checker, source) do |construction, typing|
         construction.synthesize(source.node)
-        assert_equal 1, typing.errors.size
+        assert_typing_error typing, size: 1
       end
     end
   end

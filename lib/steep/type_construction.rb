@@ -3579,6 +3579,10 @@ module Steep
             constr = constr.synthesize_children(node, skips: [receiver])
           end
 
+          constr.typing.add_error(
+            Diagnostic::Ruby::UntypedReceiver.new(node: node, method_name: method_name)
+          )
+
           constr.add_call(
             TypeInference::MethodCall::Untyped.new(
               node: node,
