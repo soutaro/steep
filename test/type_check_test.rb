@@ -882,6 +882,51 @@ class TypeCheckTest < Minitest::Test
     )
   end
 
+  def test_flow_sensitive__csend_on_pure_call_defined_in_nil
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class Tree
+            attr_reader right: Tree?
+            %a{pure} def size: () -> Integer
+          end
+
+          class NilClass
+            %a{pure} def size: () -> nil
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          tree = Tree.new
+
+          tree.right&.size
+          tree.right&.size
+          tree.right.size + 1
+
+          if tree.right&.size
+            tree.right.size + 1
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 5
+                character: 16
+              end:
+                line: 5
+                character: 17
+            severity: ERROR
+            message: Type `(::Integer | nil)` does not have method `+`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
   def test_flow_sensitive__csend2
     run_type_check_test(
       signatures: {
