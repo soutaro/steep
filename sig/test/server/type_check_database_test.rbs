@@ -3,11 +3,17 @@
 class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
   include TestHelper
 
+  include FactoryHelper
+
+  include SubtypingHelper
+
+  include TypeConstructionHelper
+
   include Steep
 
   class TypeCheckDatabase = Steep::Server::TypeCheckDatabase
 
-  def entry: (untyped name, role: untyped, at: untyped, ?kind: untyped) -> TypeCheckDatabase::Entry
+  def entry: (untyped name, role: untyped, at: untyped, ?kind: untyped, ?full: untyped) -> TypeCheckDatabase::Entry
 
   def diagnostic: (untyped message, ?line: untyped) -> untyped
 
@@ -23,6 +29,10 @@ class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
   def test_definitions_and_references: () -> untyped
 
   def test_location: () -> untyped
+
+  def test_location_full_range: () -> untyped
+
+  def test_entries_from: () -> untyped
 
   def test_inline_file_has_entries_in_sources_and_rbs: () -> untyped
 

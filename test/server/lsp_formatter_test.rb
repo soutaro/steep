@@ -15,12 +15,12 @@ class Steep::Server::LSPFormatterTest < Minitest::Test
     @dirs ||= []
   end
 
-  # @rbs (::Steep::Server::CustomMethods::Hover::content) -> String
+  # @rbs (::Steep::Server::InteractionProvider::Hover::content) -> String
   def format_hover(content)
     LSPFormatter.format_hover_content(content, env: factory.env, builder: factory.definition_builder)
   end
 
-  # @rbs (::Steep::Server::CustomMethods::Completion::item) -> String?
+  # @rbs (::Steep::Server::InteractionProvider::Completion::item) -> String?
   def format_completion(item)
     LSPFormatter.format_completion_docs(item, env: factory.env, builder: factory.definition_builder)
   end
@@ -491,6 +491,24 @@ RBS
       assert_equal <<~MD, comment
         ```rbs
         class ClassHover
+        ```
+      MD
+    end
+  end
+
+  def test_rbs_hover_module__self_types
+    with_factory({ "foo.rbs" => <<~RBS }) do
+        class Model
+        end
+
+        module ClassMethods : singleton(Model), _Each[Integer]
+        end
+      RBS
+
+      comment = format_hover({ kind: "type_name", name: "::ClassMethods" })
+      assert_equal <<~MD, comment
+        ```rbs
+        module ClassMethods : singleton(::Model), ::_Each[::Integer]
         ```
       MD
     end

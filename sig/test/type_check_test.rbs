@@ -23,9 +23,10 @@ class TypeCheckTest < Minitest::Test
   # @rbs code: Hash[String, String]
   # @rbs inline_code: Hash[String, String]
   # @rbs expectations: String?
+  # @rbs untyped_receiver: bool -- Report `Ruby::UntypedReceiver` diagnostics
   # @rbs &block: ? (Hash[String, Steep::Typing]) -> void
   # @rbs return: void
-  def run_type_check_test: (?signatures: Hash[String, String], ?code: Hash[String, String], ?inline_code: Hash[String, String], ?expectations: String?) ?{ (Hash[String, Steep::Typing]) -> void } -> void
+  def run_type_check_test: (?signatures: Hash[String, String], ?code: Hash[String, String], ?inline_code: Hash[String, String], ?expectations: String?, ?untyped_receiver: bool) ?{ (Hash[String, Steep::Typing]) -> void } -> void
 
   def test_setter_type: () -> untyped
 
@@ -56,6 +57,10 @@ class TypeCheckTest < Minitest::Test
   def test_case_unreachable_3: () -> untyped
 
   def test_flow_sensitive__csend: () -> untyped
+
+  def test_flow_sensitive__csend_on_pure_call: () -> untyped
+
+  def test_flow_sensitive__csend_on_pure_call_defined_in_nil: () -> untyped
 
   def test_flow_sensitive__csend2: () -> untyped
 
@@ -103,6 +108,14 @@ class TypeCheckTest < Minitest::Test
 
   def test_if__narrow_record_union__nilable_literal_discriminant: () -> untyped
 
+  def test_if__narrow_tuple_union__first: () -> untyped
+
+  def test_case_when__narrow_tuple_union__index_and_last: () -> untyped
+
+  def test_if__narrow_tuple_union__size: () -> untyped
+
+  def test_narrow_tuple_union__module_and_interface_members_kept: () -> untyped
+
   def test_narrow_record_union__non_literal_key_member_kept: () -> untyped
 
   def test_narrow_record_union__keeps_previously_refined_pure_calls: () -> untyped
@@ -142,6 +155,32 @@ class TypeCheckTest < Minitest::Test
   def test_type_inference__nested_block: () -> untyped
 
   def test_type_inference__nested_block_free_variable: () -> untyped
+
+  def test_type_inference__block_call_masgn: () -> untyped
+
+  def test_type_inference__block_call_masgn_variables: () -> untyped
+
+  def test_type_inference__block_call_hint: () -> untyped
+
+  def test_type_inference__block_call_hint_unsatisfiable: () -> untyped
+
+  def test_type_inference__block_call_hint_jump: () -> untyped
+
+  def test_type_inference__block_call_hint_next: () -> untyped
+
+  def test_type_inference__block_call_break_type_variable: () -> untyped
+
+  def test_type_inference__block_call_break_overload: () -> untyped
+
+  def test_type_inference__block_call_jump_scope: () -> untyped
+
+  def test_type_inference__block_call_break: () -> untyped
+
+  def test_type_inference__block_call_next: () -> untyped
+
+  def test_type_inference__loop_break: () -> untyped
+
+  def test_type_inference__for_break: () -> untyped
 
   def test_type_narrowing__local_variable_safe_navigation_operator: () -> untyped
 
@@ -359,4 +398,26 @@ class TypeCheckTest < Minitest::Test
   def test_array_literal_with_pair_interface_hint_mismatch: () -> untyped
 
   def test_defs_on_untyped_receiver: () -> untyped
+
+  def test_sclass_method_instance_and_class_types: () -> untyped
+
+  def test_sclass_method_annotations: () -> untyped
+
+  def test_sclass_method_nested_def: () -> untyped
+
+  def test_sclass_method_block: () -> untyped
+
+  def test_sclass_body_instance_and_class_types: () -> untyped
+
+  def test_sclass_method_instance_type_on_const: () -> untyped
+
+  def test_defs_on_const_instance_type: () -> untyped
+
+  def test_defs_on_instance_instance_type: () -> untyped
+
+  def test_untyped_receiver: () -> untyped
+
+  def test_tuple_splat_into_core_methods: () -> untyped
+
+  def test_tuple_splat_args: () -> untyped
 end

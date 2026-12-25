@@ -2,6 +2,9 @@ require_relative "../test_helper"
 
 class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
   include TestHelper
+  include FactoryHelper
+  include SubtypingHelper
+  include TypeConstructionHelper
 
   include Steep
 
@@ -11,7 +14,7 @@ class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
   # @rbs!
   #   class TypeCheckDatabase = Steep::Server::TypeCheckDatabase
 
-  def entry(name, role:, at:, kind: nil) #: TypeCheckDatabase::Entry
+  def entry(name, role:, at:, kind: nil, full: nil) #: TypeCheckDatabase::Entry
     start_line, start_character, end_line, end_character = at
     TypeCheckDatabase::Entry.new(
       name: name,
@@ -20,7 +23,8 @@ class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
       start_line: start_line,
       start_character: start_character,
       end_line: end_line,
-      end_character: end_character
+      end_character: end_character,
+      full_range: full
     )
   end
 
@@ -120,6 +124,97 @@ class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
     assert_equal Pathname("sig/a.rbs"), location.path
     assert_equal :rbs, location.source
     assert_equal({ start: { line: 1, character: 2 }, end: { line: 3, character: 4 } }, location.lsp_range)
+  end
+
+  def test_location_full_range
+    database = TypeCheckDatabase.new()
+
+    # The definitions and the references are packed in different sizes
+    database.update_source(
+      path: Pathname("lib/a.rb"),
+      target: :app,
+      diagnostics: [],
+      entries: [
+        entry("::Bar", role: :reference, at: [0, 12, 0, 15]),
+        entry("::Foo", role: :definition, at: [0, 6, 0, 9], full: [0, 0, 4, 3]),
+        entry("::Bar", role: :reference, at: [1, 2, 1, 5]),
+        entry("::Foo#bar", role: :definition, at: [2, 6, 2, 9])
+      ]
+    )
+
+    location = database.definitions("::Foo")[0] || raise
+    assert_equal({ start: { line: 0, character: 6 }, end: { line: 0, character: 9 } }, location.lsp_range)
+    assert_equal({ start: { line: 0, character: 0 }, end: { line: 4, character: 3 } }, location.lsp_full_range)
+
+    # The range of the name is the full range of a definition reported without it, and of a reference
+    location = database.definitions("::Foo#bar")[0] || raise
+    assert_equal({ start: { line: 2, character: 6 }, end: { line: 2, character: 9 } }, location.lsp_full_range)
+
+    assert_equal [0, 1], database.references("::Bar").map(&:start_line)
+    location = database.references("::Bar")[1] || raise
+    assert_nil location.full_range
+    assert_equal({ start: { line: 1, character: 2 }, end: { line: 1, character: 5 } }, location.lsp_full_range)
+
+    assert_equal 4, database.entry_count
+
+    database.remove(Pathname("lib/a.rb"))
+    assert_equal 0, database.entry_count
+    assert_equal 0, database.pool.size
+  end
+
+  def test_entries_from
+    with_checker(<<~RBS) do |checker|
+      class Foo
+        VERSION: String
+        def foo: () -> void
+        def self.bar: () -> void
+      end
+
+      module Foo::Baz
+      end
+    RBS
+      source = parse_ruby(<<~RUBY)
+        class Foo
+          VERSION = [
+            "1"
+          ].join
+
+          def foo
+          end
+
+          def self.bar
+          end
+        end
+
+        module Foo::Baz
+        end
+
+        Foo::VERSION = "2"
+      RUBY
+
+      with_standard_construction(checker, source) do |construction, typing|
+        construction.synthesize(source.node)
+
+        definitions = TypeCheckDatabase.entries_from(typing).select { _1.role == :definition }.map do |entry|
+          [entry.name, [entry.start_line, entry.start_character, entry.end_line, entry.end_character], entry.full_range]
+        end
+
+        assert_equal(
+          [
+            ["::Foo", [0, 6, 0, 9], [0, 0, 10, 3]],
+            ["::Foo#foo", [5, 6, 5, 9], [5, 2, 6, 5]],
+            ["::Foo.bar", [8, 11, 8, 14], [8, 2, 9, 5]],
+            ["::Foo::Baz", [12, 7, 12, 15], [12, 0, 13, 3]],
+            ["::Foo::VERSION", [1, 2, 1, 9], [1, 2, 3, 8]],
+            ["::Foo::VERSION", [15, 0, 15, 12], [15, 0, 15, 18]]
+          ],
+          definitions.sort
+        )
+
+        # The references have no full range
+        assert_equal [nil], TypeCheckDatabase.entries_from(typing).select { _1.role == :reference }.map(&:full_range).uniq
+      end
+    end
   end
 
   def test_inline_file_has_entries_in_sources_and_rbs
@@ -272,6 +367,12 @@ class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
     e = entry("::Foo#bar", role: :reference, at: [1, 2, 3, 4])
 
     assert_equal ["::Foo#bar", 1, 1, 2, 3, 4], e.to_wire
+    assert_equal e, TypeCheckDatabase::Entry.from_wire(e.to_wire)
+
+    # The full range of a definition follows the location of the name
+    e = entry("::Foo", role: :definition, at: [1, 6, 1, 9], full: [1, 0, 5, 3])
+
+    assert_equal ["::Foo", 0, 1, 6, 1, 9, 1, 0, 5, 3], e.to_wire
     assert_equal e, TypeCheckDatabase::Entry.from_wire(e.to_wire)
 
     # The kind of a definition is in the code with the role
@@ -521,7 +622,8 @@ class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
     _, directives, declarations = RBS::Parser.parse_signature(buffer)
     env.add_source(RBS::Source::RBS.new(buffer, directives, declarations))
 
-    entries = TypeCheckDatabase.rbs_entries_by_path(env.resolve_type_names).fetch(Pathname("sig/foo.rbs")).map { [_1.name, _1.kind || _1.role, _1.start_line, _1.start_character, _1.end_line, _1.end_character] }
+    rbs_entries = TypeCheckDatabase.rbs_entries_by_path(env.resolve_type_names).fetch(Pathname("sig/foo.rbs"))
+    entries = rbs_entries.map { [_1.name, _1.kind || _1.role, _1.start_line, _1.start_character, _1.end_line, _1.end_character] }
 
     # Declarations, at the names
     assert_includes entries, ["::Foo", :class, 0, 6, 0, 9]
@@ -537,6 +639,22 @@ class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
     assert_includes entries, ["$foo", :global, 19, 0, 19, 4]
     assert_includes entries, ["::Alias", :class, 21, 6, 21, 11]
     assert_includes entries, ["::MixinAlias", :module, 29, 7, 29, 17]
+
+    # Full ranges of the declarations and members
+    full_ranges = rbs_entries.select { _1.role == :definition }.to_h { [_1.name, _1.full_range] }
+    assert_equal [0, 0, 6, 3], full_ranges["::Foo"]
+    assert_equal [2, 2, 2, 23], full_ranges["::Foo#bar"]
+    assert_equal [3, 2, 3, 24], full_ranges["::Foo#baz"]
+    assert_equal [3, 2, 3, 24], full_ranges["::Foo#baz="]
+    assert_equal [4, 2, 4, 16], full_ranges["::Foo#bar2"]
+    assert_equal [8, 0, 9, 3], full_ranges["::Mixin"]
+    assert_equal [11, 0, 13, 3], full_ranges["::_Foo"]
+    assert_equal [15, 0, 15, 20], full_ranges["::foo"]
+    assert_equal [17, 0, 17, 8], full_ranges["::FOO"]
+    assert_equal [19, 0, 19, 9], full_ranges["$foo"]
+    assert_equal [21, 0, 21, 17], full_ranges["::Alias"]
+    assert_equal [29, 0, 29, 25], full_ranges["::MixinAlias"]
+    assert_equal [nil], rbs_entries.select { _1.role == :reference }.map(&:full_range).uniq
 
     # References, at the type names
     assert_includes entries, ["::Bar", :reference, 0, 14, 0, 17]      # Upper bound of the type parameter
@@ -595,7 +713,8 @@ class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
     result = RBS::InlineParser.parse(buffer, prism)
     env.add_source(RBS::Source::Ruby.new(buffer, prism, result.declarations, result.diagnostics))
 
-    entries = TypeCheckDatabase.rbs_entries_by_path(env.resolve_type_names).fetch(Pathname("lib/foo.rb")).map { [_1.name, _1.kind || _1.role, _1.start_line, _1.start_character, _1.end_line, _1.end_character] }
+    rbs_entries = TypeCheckDatabase.rbs_entries_by_path(env.resolve_type_names).fetch(Pathname("lib/foo.rb"))
+    entries = rbs_entries.map { [_1.name, _1.kind || _1.role, _1.start_line, _1.start_character, _1.end_line, _1.end_character] }
 
     # Declarations, at the names in the Ruby file
     assert_includes entries, ["::Foo", :class, 0, 6, 0, 9]
@@ -613,6 +732,15 @@ class Steep::Server::TypeCheckDatabaseTest < Minitest::Test
     assert_includes entries, ["::Person#email=", :attribute, 23, 17, 23, 22]
     assert_includes entries, ["::Person#nick", :attribute, 23, 26, 23, 30]
     assert_includes entries, ["::Person#nick=", :attribute, 23, 26, 23, 30]
+
+    # Full ranges of the definitions in the Ruby file
+    full_ranges = rbs_entries.select { _1.role == :definition }.to_h { [_1.name, _1.full_range] }
+    assert_equal [0, 0, 6, 3], full_ranges["::Foo"]
+    assert_equal [4, 2, 5, 5], full_ranges["::Foo#foo"]
+    assert_equal [14, 0, 15, 3], full_ranges["::Mixin"]
+    assert_equal [17, 0, 17, 14], full_ranges["::QuxAlias"]
+    assert_equal [21, 2, 21, 19], full_ranges["::Person#name"]
+    assert_equal [23, 2, 23, 31], full_ranges["::Person#nick="]
 
     # References, at the type names in the Ruby file
     assert_includes entries, ["::Bar", :reference, 0, 12, 0, 15]    # Super class

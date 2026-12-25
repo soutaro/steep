@@ -234,27 +234,45 @@ module Steep
         end
       end
 
+      module MethodCallLocation
+        def self.of(node)
+          case node.type
+          when :send
+            loc = _ = nil
+            loc ||= node.loc.operator if node.loc.respond_to?(:operator) # steep:ignore NoMethod
+            loc ||= node.loc.selector if node.loc.respond_to?(:selector) # steep:ignore NoMethod
+            loc
+          when :block, :numblock, :itblock
+            node.children[0].loc.selector
+          end
+        end
+      end
+
       class NoMethod < Base
         attr_reader :type
         attr_reader :method
 
         def initialize(node:, type:, method:)
-          loc = case node.type
-                when :send
-                  loc = _ = nil
-                  loc ||= node.loc.operator if node.loc.respond_to?(:operator) # steep:ignore NoMethod
-                  loc ||= node.loc.selector if node.loc.respond_to?(:selector) # steep:ignore NoMethod
-                  loc
-                when :block, :numblock, :itblock
-                  node.children[0].loc.selector
-                end
-          super(node: node, location: loc || node.loc.expression)
+          super(node: node, location: MethodCallLocation.of(node) || node.loc.expression)
           @type = type
           @method = method
         end
 
         def header_line
           "Type `#{type}` does not have method `#{method}`"
+        end
+      end
+
+      class UntypedReceiver < Base
+        attr_reader :method_name
+
+        def initialize(node:, method_name:)
+          super(node: node, location: MethodCallLocation.of(node) || node.loc.expression)
+          @method_name = method_name
+        end
+
+        def header_line
+          "Method `#{method_name}` is called on `untyped` receiver"
         end
       end
 
@@ -376,23 +394,6 @@ module Steep
 
         def header_line
           "Cannot break with a value of type `#{actual}` because type `#{expected}` is assumed"
-        end
-      end
-
-      class ImplicitBreakValueMismatch < Base
-        attr_reader :jump_type
-        attr_reader :result
-
-        include ResultPrinter
-
-        def initialize(node:, jump_type:, result:)
-          super(node: node)
-          @jump_type = jump_type
-          @result = result
-        end
-
-        def header_line
-          "Breaking without a value may result an error because a value of type `#{jump_type}` is expected"
         end
       end
 
@@ -1104,7 +1105,6 @@ module Steep
             DifferentMethodParameterKind => :hint,
             FallbackAny => :hint,
             FalseAssertion => :hint,
-            ImplicitBreakValueMismatch => :hint,
             IncompatibleAnnotation => :hint,
             IncompatibleArgumentForwarding => :warning,
             IncompatibleAssignment => :hint,
@@ -1153,6 +1153,7 @@ module Steep
             UnresolvedOverloading => :error,
             UnsatisfiableConstraint => :hint,
             UnsupportedSyntax => :hint,
+            UntypedReceiver => nil,
           }
         ).freeze
       end
@@ -1169,7 +1170,6 @@ module Steep
             DifferentMethodParameterKind => :error,
             FallbackAny => :warning,
             FalseAssertion => :error,
-            ImplicitBreakValueMismatch => :information,
             IncompatibleAnnotation => :error,
             IncompatibleArgumentForwarding => :error,
             IncompatibleAssignment => :error,
@@ -1217,6 +1217,7 @@ module Steep
             UnresolvedOverloading => :error,
             UnsatisfiableConstraint => :error,
             UnsupportedSyntax => :information,
+            UntypedReceiver => :hint,
           }
         ).freeze
       end
@@ -1233,7 +1234,6 @@ module Steep
             DifferentMethodParameterKind => nil,
             FallbackAny => nil,
             FalseAssertion => nil,
-            ImplicitBreakValueMismatch => nil,
             IncompatibleAnnotation => nil,
             IncompatibleArgumentForwarding => :information,
             IncompatibleAssignment => :hint,
@@ -1282,6 +1282,7 @@ module Steep
             UnresolvedOverloading => :information,
             UnsatisfiableConstraint => :hint,
             UnsupportedSyntax => :hint,
+            UntypedReceiver => nil,
           }
         ).freeze
       end
@@ -1290,6 +1291,15 @@ module Steep
         @silent ||= ALL.each.with_object({}) do |klass, hash| #$ template
           hash[klass] = nil
         end.freeze
+      end
+
+      def self.const_missing(name)
+        if name == :ImplicitBreakValueMismatch
+          warn "`Steep::Diagnostic::Ruby::ImplicitBreakValueMismatch` has been removed and has no effect. Use `Steep::Diagnostic::Ruby::BreakTypeMismatch` instead.", uplevel: 1
+          return @removed_diagnostic ||= _ = Class.new(Base)
+        end
+
+        super
       end
     end
   end

@@ -18,6 +18,8 @@ class RubyHoverTest < Minitest::Test
 
   def test_variable: () -> untyped
 
+  def test_variable_narrowed_in_case_when: () -> untyped
+
   def test_assignment: () -> untyped
 
   def test_method_call: () -> untyped
