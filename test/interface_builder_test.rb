@@ -154,6 +154,60 @@ class InterfaceBuilderTest < Minitest::Test
     end
   end
 
+  def test_shape__union__record_aref
+    with_factory() do
+      builder = Interface::Builder.new(factory, implicitly_returns_nil: true)
+
+      type = parse_type("{ type: :a, a: ::Integer } | { type: :b, b: ::String }")
+      method_types = builder.shape(type, config).methods[:[]].method_types
+
+      # `:type & :b` and `:a & :type` accept no value, and `K & :type` is the same as `:type & K`
+      assert_equal(
+        [
+          ":type",
+          "(:type & ::Hash::_Key)",
+          "(:a & ::Hash::_Key)",
+          "(::Hash::_Key & :b)",
+          "::Hash::_Key"
+        ],
+        method_types.map {|method_type| method_type.type.params.required[0].to_s }
+      )
+      assert_equal parse_method_type("(:type) -> (:a | :b)"), method_types[0]
+    end
+  end
+
+  def test_shape__union__many_records
+    with_factory() do
+      builder = Interface::Builder.new(factory, implicitly_returns_nil: true)
+
+      # The number of overloads would be 4 ** 20 if the redundant ones were kept
+      type = parse_type(20.times.map {|i| "{ type: :t#{i}, id: ::Integer, p#{i}: ::String }" }.join(" | "))
+      method_types = builder.shape(type, config).methods[:[]].method_types
+
+      assert_operator method_types.size, :<, 100
+      assert_includes method_types, parse_method_type("(:id) -> ::Integer")
+    end
+  end
+
+  def test_shape__union__uncallable_overloads
+    with_factory({ "a.rbs" => <<~RBS }) do
+        class Foo
+          def foo: (:a) -> ::Integer
+        end
+
+        class Bar
+          def foo: (:b) -> ::String
+        end
+      RBS
+      builder = Interface::Builder.new(factory, implicitly_returns_nil: true)
+
+      # The method is kept even if no overload can be called
+      builder.shape(parse_type("::Foo | ::Bar"), config).tap do |shape|
+        assert_equal [parse_method_type("(:a & :b) -> (::Integer | ::String)")], shape.methods[:foo].method_types
+      end
+    end
+  end
+
   def test_shape__bool
     with_factory() do
       builder = Interface::Builder.new(factory, implicitly_returns_nil: true)

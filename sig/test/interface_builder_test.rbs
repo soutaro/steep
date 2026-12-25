@@ -19,6 +19,12 @@ class InterfaceBuilderTest < Minitest::Test
 
   def test_shape__union: () -> untyped
 
+  def test_shape__union__record_aref: () -> untyped
+
+  def test_shape__union__many_records: () -> untyped
+
+  def test_shape__union__uncallable_overloads: () -> untyped
+
   def test_shape__bool: () -> untyped
 
   def test_shape__literal: () -> untyped

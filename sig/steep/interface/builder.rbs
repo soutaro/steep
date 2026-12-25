@@ -133,6 +133,12 @@ module Steep
 
       def union_shape: (AST::Types::t, Array[Shape]) -> Shape?
 
+      # Returns `true` if the method type has a required positional parameter that accepts no value
+      #
+      # It detects `bot` and intersections of two or more different literals, like `:a & :b`.
+      #
+      def requires_bot_argument?: (MethodType) -> bool
+
       def intersection_shape: (AST::Types::t, Array[Shape]) -> Shape?
 
       def proc_shape: (AST::Types::Proc, Shape) -> Shape
