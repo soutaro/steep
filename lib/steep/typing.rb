@@ -162,7 +162,6 @@ module Steep
     attr_reader :contexts
     attr_reader :root_context
     attr_reader :method_calls
-    attr_reader :block_classes
     attr_reader :source_index
     attr_reader :cursor_context
 
@@ -178,7 +177,6 @@ module Steep
       (@typing = {}).compare_by_identity
       @root_context = root_context
       (@method_calls = {}).compare_by_identity
-      (@block_classes = {}).compare_by_identity
 
       @cursor_context = CursorContext.new(cursor)
       if root_context
@@ -203,14 +201,6 @@ module Steep
       method_calls[node] = call
 
       call
-    end
-
-    def add_block_class(node, class_name)
-      block_classes[node] = class_name
-    end
-
-    def block_class_of(node:)
-      block_classes[node] || parent&.block_class_of(node: node)
     end
 
     def has_type?(node)

@@ -360,15 +360,15 @@ module Steep
       Hash[Symbol?, AST::Types::t]
     ) { (Parser::AST::Node error_mlhs_node, AST::Types::t type) -> void } -> void
 
-    # Returns `true` if the node is `Data.define(...)` or `Struct.new(...)` with a block
+    # Returns the module context of a block where the type of `self` is `self_type`, a class or a module
     #
-    def data_struct_definition_block?: (Parser::AST::Node node) -> bool
-
-    # Returns the annotations of the block of `node`
+    # Ruby defines the methods of `def` in the block in the class or the module, while the constants and the class variables are of the context outside of the block.
     #
-    # The result has an `@implements` annotation if the block defines a class, unless the block has the annotation explicitly.
+    # Returns `nil` if the current context already defines methods in the class or the module.
     #
-    def annotations_of_block: (Parser::AST::Node node) -> AST::Annotation::Collection
+    # Note that the methods are the singleton methods if the block is called with `instance_eval` or `instance_exec`. We cannot detect them from the type of the block.
+    #
+    def module_context_for_def: (AST::Types::Name::Singleton self_type) -> TypeInference::Context::ModuleContext?
 
     # Returns a Pair of
     #

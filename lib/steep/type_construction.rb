@@ -1684,13 +1684,7 @@ module Steep
               constr.check_deprecation_constant(constant_name, node, location.name)
             end
 
-            value_node = node.children.last #: Parser::AST::Node
-
-            if constant_name && data_struct_definition_block?(value_node)
-              constr.typing.add_block_class(value_node, constant_name)
-            end
-
-            value_type, constr = constr.synthesize(value_node, hint: constant_type)
+            value_type, constr = constr.synthesize(node.children.last, hint: constant_type)
 
             result = check_relation(sub_type: value_type, super_type: constant_type)
             if result.failure?
@@ -3416,7 +3410,7 @@ module Steep
           constr = synthesize_children(node, skips: skips)
           if block_params
             # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-            block_annotations = annotations_of_block(node)
+            block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
 
             constr.type_block_without_hint(
               node: node,
@@ -3488,7 +3482,7 @@ module Steep
         constr = synthesize_children(node, skips: skips)
         if block_params
           # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-          block_annotations = annotations_of_block(node)
+          block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
 
           constr.type_block_without_hint(
             node: node,
@@ -3569,7 +3563,7 @@ module Steep
           case node.type
           when :block, :numblock, :itblock
             # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-            block_annotations = annotations_of_block(node)
+            block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
             block_params or raise
 
             constr = constr.synthesize_children(node.children[0], skips: [receiver])
@@ -4196,7 +4190,7 @@ module Steep
 
           # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
 
-          block_annotations = annotations_of_block(node)
+          block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
           block_params_ = TypeInference::BlockParams.from_node(block_params, annotations: block_annotations)
 
           if method_type.block
@@ -4461,7 +4455,7 @@ module Steep
               return_type = method_type.type.return_type
             else
               if block_body
-                block_annotations = annotations_of_block(node)
+                block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
                 type_block_without_hint(
                   node: node,
                   block_annotations: block_annotations,
@@ -4708,27 +4702,24 @@ module Steep
       end
     end
 
-    def data_struct_definition_block?(node)
-      case node.type
-      when :block, :numblock, :itblock
-        Source.data_struct_definition_send?(node.children[0])
-      else
-        false
+    def module_context_for_def(self_type)
+      case current_type = module_context.instance_type
+      when AST::Types::Name::Instance
+        return if current_type.name == self_type.name
       end
-    end
 
-    def annotations_of_block(node)
-      annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
+      instance_definition = checker.factory.definition_builder.build_instance(self_type.name)
 
-      return annotations if annotations.implement_module_annotation
-
-      class_name = typing.block_class_of(node: node) or return annotations
-      implement_name = implement_module(module_name: class_name, annotations: annotations) or return annotations
-
-      AST::Annotation::Collection.new(
-        annotations: [*annotations.annotations, AST::Annotation::Implements.new(name: implement_name)],
-        factory: annotations.factory,
-        context: annotations.context
+      # `nesting` and `module_definition` are not updated because blocks don't change the scope of constants and class variables
+      module_context.update(
+        instance_type: AST::Types::Name::Instance.new(
+          name: self_type.name,
+          args: instance_definition.type_params.map {|name| AST::Types::Var.new(name: name) }
+        ),
+        module_type: self_type,
+        implement_name: nil,
+        class_name: self_type.name,
+        instance_definition: instance_definition
       )
     end
 
@@ -4843,6 +4834,14 @@ module Steep
       # self_type here means the top-level `self` type because of the `Interface::Builder` implementation
       if self_type
         self_type = expand_self(self_type)
+      end
+
+      if !implements && self_binding && self_type.is_a?(AST::Types::Name::Singleton)
+        if definition_context = module_context_for_def(self_type)
+          module_context = definition_context
+          instance_type = module_context.instance_type
+          class_type = module_context.module_type
+        end
       end
 
       self.class.new(

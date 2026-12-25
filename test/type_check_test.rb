@@ -4624,6 +4624,16 @@ class TypeCheckTest < Minitest::Test
     run_type_check_test(
       signatures: {
         "a.rbs" => <<~RBS
+          class Struct[T]
+            interface _StructClass
+              def members: () -> Array[Symbol]
+            end
+
+            # The block of `Struct.new` in RBS core has `singleton(Struct)` as the type of `self`
+            def self.new: [KLASS < _StructClass] (Symbol, *Symbol) { (KLASS) [self: KLASS] -> void } -> KLASS
+                        | ...
+          end
+
           class World < Struct[untyped]
             attr_accessor size(): Integer
 
@@ -4640,6 +4650,157 @@ class TypeCheckTest < Minitest::Test
           end
         RUBY
       },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
+
+  def test_def_in_block_with_singleton_self
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class Foo
+            def foo: () -> Integer
+
+            def self.bar: () -> Integer
+
+            def self.setup: () { () [self: singleton(Foo)] -> void } -> void
+          end
+
+          module Mod
+            def baz: () -> Integer
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          Foo.class_eval do
+            def foo = "foo"
+
+            def self.bar = "bar"
+
+            def undeclared = 1
+          end
+
+          Foo.setup do
+            [1].each do
+              def foo = bar
+            end
+          end
+
+          Mod.module_eval do
+            def baz = "baz"
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 2
+                character: 6
+              end:
+                line: 2
+                character: 9
+            severity: ERROR
+            message: |-
+              Cannot allow method body have type `::String` because declared as type `::Integer`
+                ::String <: ::Integer
+                  ::Object <: ::Integer
+                    ::BasicObject <: ::Integer
+            code: Ruby::MethodBodyTypeMismatch
+          - range:
+              start:
+                line: 4
+                character: 11
+              end:
+                line: 4
+                character: 14
+            severity: ERROR
+            message: |-
+              Cannot allow method body have type `::String` because declared as type `::Integer`
+                ::String <: ::Integer
+                  ::Object <: ::Integer
+                    ::BasicObject <: ::Integer
+            code: Ruby::MethodBodyTypeMismatch
+          - range:
+              start:
+                line: 6
+                character: 6
+              end:
+                line: 6
+                character: 16
+            severity: ERROR
+            message: Method `::Foo#undeclared` is not declared in RBS
+            code: Ruby::UndeclaredMethodDefinition
+          - range:
+              start:
+                line: 11
+                character: 14
+              end:
+                line: 11
+                character: 17
+            severity: ERROR
+            message: Type `::Foo` does not have method `bar`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 16
+                character: 6
+              end:
+                line: 16
+                character: 9
+            severity: ERROR
+            message: |-
+              Cannot allow method body have type `::String` because declared as type `::Integer`
+                ::String <: ::Integer
+                  ::Object <: ::Integer
+                    ::BasicObject <: ::Integer
+            code: Ruby::MethodBodyTypeMismatch
+      YAML
+    )
+  end
+
+  def test_def_in_block_with_singleton_self__nesting
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class Foo
+            NAME: Integer
+
+            @@var: Integer
+
+            def foo: () -> String
+          end
+
+          module Outer
+            NAME: String
+
+            @@var: String
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          module Outer
+            NAME = "name"
+            @@var = "var"
+
+            Foo.class_eval do
+              NAME.upcase
+              @@var.upcase
+
+              def foo = NAME + @@var
+            end
+          end
+        RUBY
+      },
+      # Blocks don't change the scope of constants and class variables
       expectations: <<~YAML
         ---
         - file: a.rb

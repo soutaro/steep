@@ -275,6 +275,10 @@ class TypeCheckTest < Minitest::Test
 
   def test_struct_new_block: () -> untyped
 
+  def test_def_in_block_with_singleton_self: () -> untyped
+
+  def test_def_in_block_with_singleton_self__nesting: () -> untyped
+
   def test_any_upperbound: () -> untyped
 
   def test_generics_upperbound_default: () -> untyped
