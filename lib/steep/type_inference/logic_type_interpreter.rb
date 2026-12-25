@@ -145,9 +145,16 @@ module Steep
           truthy_receiver, falsy_receiver = evaluate_node(env: env, node: receiver)
           truthy_type, _ = factory.partition_union(type)
 
+          # The truthy result means the receiver is not `nil`, so the method is called as a regular send
+          regular_send = node.updated(:send)
+          truthy_env = truthy_receiver.env
+          if (call, _ = env.pure_method_calls[node]) && !truthy_env[regular_send]
+            truthy_env = truthy_env.add_pure_call(regular_send, call, nil)
+          end
+
           truthy_result, falsy_result = evaluate_node(
-            env: truthy_receiver.env,
-            node: node.updated(:send),
+            env: truthy_env,
+            node: regular_send,
             type: truthy_type || type
           )
           truthy_result.unreachable! if truthy_receiver.unreachable

@@ -60,6 +60,8 @@ class TypeCheckTest < Minitest::Test
 
   def test_flow_sensitive__csend_on_pure_call: () -> untyped
 
+  def test_flow_sensitive__csend_on_pure_call_defined_in_nil: () -> untyped
+
   def test_flow_sensitive__csend2: () -> untyped
 
   def test_flow_sensitive__self: () -> untyped

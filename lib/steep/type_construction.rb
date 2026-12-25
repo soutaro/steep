@@ -3623,11 +3623,8 @@ module Steep
         # The receiver runs even when &. skips the arguments and method call.
         constr = constr.update_type_env do |env|
           joined = receiver_env.join(env, receiver_env)
-          # LogicTypeInterpreter evaluates the non-nil branch as a regular send.
-          # Remember its purity without assuming the call actually ran.
-          regular_send = node.updated(:send)
-          if (call, _ = env.pure_method_calls[node]) && !joined[regular_send]
-            joined.add_pure_call(regular_send, call, nil)
+          if (call, call_type = env.pure_method_calls[node])
+            joined.add_pure_call(node, call, call_type)
           else
             joined
           end
