@@ -349,7 +349,9 @@ module Steep
             arg_type = factory.deep_expand_alias(typing.type_of(node: arg))
 
             if arg_type.is_a?(AST::Types::Name::Singleton)
-              return if identity
+              # `x.eql?(String)` and `x.equal?(String)` test if `x` is the class object, not an instance of it
+              return if identity || method == :eql?
+
               truthy_type, falsy_type = type_case_select(receiver_type, arg_type.name)
               truthy_env, falsy_env = refine_node_type(
                 env: env,
