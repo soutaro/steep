@@ -391,7 +391,7 @@
         line: 12
         character: 17
     severity: ERROR
-    message: Type `::Array[(::String | nil)]` does not have method `foo`
+    message: Type `(::Array[(::String | nil)] | nil)` does not have method `foo`
     code: Ruby::NoMethod
   - range:
       start:
@@ -401,7 +401,7 @@
         line: 15
         character: 17
     severity: ERROR
-    message: Type `::Array[(::String | nil)]` does not have method `foo`
+    message: Type `(::Array[(::String | nil)] | nil)` does not have method `foo`
     code: Ruby::NoMethod
   - range:
       start:

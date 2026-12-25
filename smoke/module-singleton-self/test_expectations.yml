@@ -1,0 +1,33 @@
+---
+- file: b.rbs
+  diagnostics:
+  - range:
+      start:
+        line: 2
+        character: 2
+      end:
+        line: 2
+        character: 22
+    severity: ERROR
+    message: |-
+      Module self type constraint in type `::Other` doesn't satisfy: `::Other <: singleton(::Model)`
+        ::Other <: singleton(::Model)
+          ::Object <: singleton(::Model)
+    code: RBS::ModuleSelfTypeError
+  - range:
+      start:
+        line: 6
+        character: 2
+      end:
+        line: 6
+        character: 21
+    severity: ERROR
+    message: |-
+      Module self type constraint in type `::NotModel` doesn't satisfy: `singleton(::NotModel) <: singleton(::Model)`
+        singleton(::NotModel) <: singleton(::Model)
+          singleton(::Object) <: singleton(::Model)
+            singleton(::BasicObject) <: singleton(::Model)
+              ::Class <: singleton(::Model)
+                ::Module <: singleton(::Model)
+                  ::Object <: singleton(::Model)
+    code: RBS::ModuleSelfTypeError

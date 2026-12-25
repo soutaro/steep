@@ -13,7 +13,7 @@ class Steep::Server::GotoResolverTest < Minitest::Test
 
   RBS_PATH: untyped
 
-  def entry: (untyped name, at: untyped) -> TypeCheckDatabase::Entry
+  def entry: (untyped name, at: untyped, ?full: untyped) -> TypeCheckDatabase::Entry
 
   def database: () -> TypeCheckDatabase
 
@@ -21,10 +21,10 @@ class Steep::Server::GotoResolverTest < Minitest::Test
 
   def uri: (untyped path) -> String
 
-  # Returns `[uri, start line]` pairs of the locations
+  # Returns `[uri, start line]` pairs of the links to the definitions
   def summarize: (untyped locations) -> Array[[ String, Integer ]]
 
-  def result: (?constant: untyped, ?type_name: untyped, ?method_names: untyped, ?type: untyped) -> Steep::Server::CustomMethods::Source__Symbol::result
+  def result: (?constant: untyped, ?type_name: untyped, ?method_names: untyped, ?type: untyped) -> Steep::Server::InteractionProvider::SourceSymbol::result
 
   def test_definition_from_ruby_jumps_to_rbs: () -> untyped
 
