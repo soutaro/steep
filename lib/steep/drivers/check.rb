@@ -381,7 +381,9 @@ module Steep
 
         yield client_reader, client_writer
       ensure
-        if client_reader && client_writer
+        # The master may have died of an error, for example when a worker process exits unexpectedly.
+        # It never responds to `shutdown` then, so waiting for the response blocks forever.
+        if client_reader && client_writer && main_thread&.alive?
           shutdown_exit(reader: client_reader, writer: client_writer)
         end
         main_thread&.join()

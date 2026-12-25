@@ -133,6 +133,8 @@ module Steep
 
       def union_shape: (AST::Types::t, Array[Shape]) -> Shape?
 
+      def requires_bot_argument?: (MethodType) -> bool
+
       def intersection_shape: (AST::Types::t, Array[Shape]) -> Shape?
 
       def proc_shape: (AST::Types::Proc, Shape) -> Shape

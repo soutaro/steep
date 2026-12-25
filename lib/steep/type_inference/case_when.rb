@@ -84,6 +84,7 @@ module Steep
 
           if body_node
             body_constr = body_constr.for_branch(body_node)
+            body_constr.typing.cursor_context.set_node_context(body_node, body_constr.context)
             type, body_constr = body_constr.synthesize(body_node, hint: hint, condition: condition)
           else
             type = AST::Builtin.nil_type
@@ -188,6 +189,7 @@ module Steep
 
         @else_result =
           if else_node
+            constr.typing.cursor_context.set_node_context(else_node, constr.context)
             yield(else_node, constr)
           else
             TypeConstruction::Pair.new(type: AST::Builtin.nil_type, constr: constr)
@@ -291,9 +293,9 @@ module Steep
 
       def propagate_value_node_type(env)
         if value_node
-          if (call = initial_constr.typing.method_calls[value_node]).is_a?(MethodCall::Typed)
+          if initial_constr.typing.method_calls[value_node].is_a?(MethodCall::Typed)
             if env[value_node]
-              env.merge(pure_method_calls: { value_node => [call, env[var_name]] })
+              logic.refine_pure_call(env, value_node, env[var_name] || raise)
             end
           end
         end

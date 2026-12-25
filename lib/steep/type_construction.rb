@@ -133,14 +133,14 @@ module Steep
     end
 
     def check_relation(sub_type:, super_type:, constraints: Subtyping::Constraints.empty)
-      Steep.logger.debug { "check_relation: self:#{self_type}, instance:#{module_context.instance_type}, class:#{module_context.module_type} |- #{sub_type} <: #{super_type}" }
+      Steep.logger.debug { "check_relation: self:#{self_type}, instance:#{context.instance_type}, class:#{context.class_type} |- #{sub_type} <: #{super_type}" }
       relation = Subtyping::Relation.new(sub_type: sub_type, super_type: super_type)
       checker.push_variable_bounds(variable_context.upper_bounds) do
         checker.check(
           relation,
           self_type: self_type,
-          instance_type: module_context.instance_type,
-          class_type: module_context.module_type,
+          instance_type: context.instance_type,
+          class_type: context.class_type,
           constraints: constraints
         )
       end
@@ -155,6 +155,10 @@ module Steep
 
     def for_new_method(method_name, node, args:, self_type:, definition:)
       annots = source.annotations(block: node, factory: checker.factory, context: nesting)
+      instance_type, class_type = method_instance_and_class_types(self_type)
+      # The types of the method are tested with `instance` and `class` of the class the method is defined on
+      method_constr = update_context {|context| context.with(instance_type: instance_type, class_type: class_type) }
+
       definition_method_type = if definition
                                  definition.methods[method_name]&.yield_self do |method|
                                    method.method_types
@@ -179,7 +183,7 @@ module Steep
       end
 
       if (annotation_return_type = annots&.return_type) && (method_type_return_type = method_type&.type&.return_type)
-        check_relation(sub_type: annotation_return_type, super_type: method_type_return_type).else do |result|
+        method_constr.check_relation(sub_type: annotation_return_type, super_type: method_type_return_type).else do |result|
           typing.add_error(
             Diagnostic::Ruby::MethodReturnTypeAnnotationMismatch.new(
               node: node,
@@ -248,7 +252,7 @@ module Steep
         TypeInference::TypeEnvBuilder::Command::ImportLocalVariableAnnotations.new(annots).merge!.on_duplicate! do |name, original, annotated|
           if method_params.param?(name)
             param = method_params[name]
-            if result = no_subtyping?(sub_type: original, super_type: annotated)
+            if result = method_constr.no_subtyping?(sub_type: original, super_type: annotated)
               typing.add_error Diagnostic::Ruby::IncompatibleAnnotation.new(
                 node: param.node,
                 var_name: name,
@@ -292,12 +296,28 @@ module Steep
           block_context: nil,
           break_context: nil,
           self_type: annots.self_type || self_type,
+          instance_type: instance_type,
+          class_type: class_type,
           type_env: type_env,
           call_context: call_context,
           variable_context: variable_context
         ),
         typing: typing,
       )
+    end
+
+    # Returns the types that `instance` and `class` types are resolved to in a method whose `self` is `self_type`
+    #
+    # They are the types of the context, unless the method is defined on an object of another class by `def obj.foo` syntax.
+    #
+    def method_instance_and_class_types(self_type)
+      if self_type && self_type != context.instance_type && self_type != context.class_type
+        if (instance = instance_type(self_type)) && (singleton = singleton_type(self_type))
+          return [instance, singleton]
+        end
+      end
+
+      [context.instance_type, context.class_type]
     end
 
     def with_method_constr(method_name, node, args:, self_type:, definition:)
@@ -390,23 +410,28 @@ module Steep
               types: [
                 AST::Builtin::Object.instance_type,
                 *module_entry.self_types.map {|module_self|
-                  type = case
-                        when module_self.name.interface?
-                          RBS::Types::Interface.new(
-                            name: module_self.name,
-                            args: module_self.args,
-                            location: module_self.location
-                          )
-                        when module_self.name.class?
-                          RBS::Types::ClassInstance.new(
-                            name: module_self.name,
-                            args: module_self.args,
-                            location: module_self.location
-                          )
-                        else
-                          raise
-                        end
-                  checker.factory.type(type)
+                  case module_self
+                  when RBS::AST::Declarations::Module::SingletonSelf
+                    AST::Types::Name::Singleton.new(name: module_self.name)
+                  when RBS::AST::Declarations::Module::Self
+                    type = case
+                          when module_self.name.interface?
+                            RBS::Types::Interface.new(
+                              name: module_self.name,
+                              args: module_self.args,
+                              location: module_self.location
+                            )
+                          when module_self.name.class?
+                            RBS::Types::ClassInstance.new(
+                              name: module_self.name,
+                              args: module_self.args,
+                              location: module_self.location
+                            )
+                          else
+                            raise
+                          end
+                    checker.factory.type(type)
+                  end
                 },
                 module_context.instance_type
               ].compact
@@ -472,6 +497,8 @@ module Steep
           break_context: nil,
           module_context: module_context,
           self_type: module_context.module_type,
+          instance_type: module_context.instance_type,
+          class_type: module_context.module_type,
           type_env: module_type_env,
           call_context: TypeInference::MethodCall::ModuleContext.new(type_name: module_context.class_name),
           variable_context: variable_context
@@ -556,6 +583,8 @@ module Steep
         module_context: module_context,
         break_context: nil,
         self_type: module_context.module_type,
+        instance_type: module_context.instance_type,
+        class_type: module_context.module_type,
         type_env: class_type_env,
         call_context: TypeInference::MethodCall::ModuleContext.new(type_name: module_context.class_name),
         variable_context: variable_context
@@ -662,12 +691,23 @@ module Steep
           TypeInference::TypeEnvBuilder::Command::ImportInstanceVariableDefinition.new(instance_definition, checker.factory)
         ).build(TypeInference::TypeEnv.new(context.type_env.constant_env))
 
+      # `instance` and `class` types are of the class that the singleton class is of, not of the singleton class
+      body_instance_type, body_class_type =
+        case instance_type
+        when AST::Types::Name::Singleton
+          [checker.factory.instance_type(instance_type.name), instance_type]
+        else
+          [module_context.instance_type, module_context.module_type]
+        end
+
       body_context = TypeInference::Context.new(
         method_context: nil,
         block_context: nil,
         module_context: module_context,
         break_context: nil,
         self_type: meta_type(annots.self_type || type) || AST::Builtin::Class.module_type,
+        instance_type: body_instance_type,
+        class_type: body_class_type,
         type_env: type_env,
         call_context: TypeInference::MethodCall::ModuleContext.new(type_name: module_context.class_name),
         variable_context: TypeInference::Context::TypeVariableContext.empty  # Assuming `::Class` and `::Module` don't have type params
@@ -1201,31 +1241,34 @@ module Steep
           value = node.children[0]
 
           if break_context
-            break_type = break_context.break_type
-
-            if value
-              check(value, break_type) do |break_type, actual_type, result|
-                typing.add_error(
-                  Diagnostic::Ruby::BreakTypeMismatch.new(
-                    node: node,
-                    expected: break_type,
-                    actual: actual_type,
-                    result: result
+            # The block call or the loop evaluates to the value, and gets the type of it after the body is type checked
+            # The value is checked only against the type given by `@type break` annotation
+            if break_type = break_context.break_type
+              if value
+                check(value, break_type) do |break_type, actual_type, result|
+                  typing.add_error(
+                    Diagnostic::Ruby::BreakTypeMismatch.new(
+                      node: node,
+                      expected: break_type,
+                      actual: actual_type,
+                      result: result
+                    )
                   )
-                )
-              end
-            else
-              unless break_type.is_a?(AST::Types::Bot)
+                end
+              else
                 check_relation(sub_type: AST::Builtin.nil_type, super_type: break_type).else do |result|
                   typing.add_error(
-                    Diagnostic::Ruby::ImplicitBreakValueMismatch.new(
+                    Diagnostic::Ruby::BreakTypeMismatch.new(
                       node: node,
-                      jump_type: break_type,
+                      expected: break_type,
+                      actual: AST::Builtin.nil_type,
                       result: result
                     )
                   )
                 end
               end
+            else
+              synthesize(value, hint: break_context.break_hint) if value
             end
           else
             synthesize(value) if value
@@ -1239,31 +1282,8 @@ module Steep
 
           if break_context
             if next_type = break_context.next_type
-              next_type = deep_expand_alias(next_type) || next_type
-
-              if value
-                _, constr = check(value, next_type) do |break_type, actual_type, result|
-                  typing.add_error(
-                    Diagnostic::Ruby::BreakTypeMismatch.new(
-                      node: node,
-                      expected: break_type,
-                      actual: actual_type,
-                      result: result
-                    )
-                  )
-                end
-              else
-                check_relation(sub_type: AST::Builtin.nil_type, super_type: next_type).else do |result|
-                  typing.add_error(
-                    Diagnostic::Ruby::BreakTypeMismatch.new(
-                      node: node,
-                      expected: next_type,
-                      actual: AST::Builtin.nil_type,
-                      result: result
-                    )
-                  )
-                end
-              end
+              # The block evaluates to the value, which is checked after the body is type checked, in `#synthesize_block`
+              synthesize(value, hint: deep_expand_alias(next_type) || next_type) if value
             else
               if value
                 synthesize(value)
@@ -1517,7 +1537,7 @@ module Steep
             end
 
             if class_name
-              typing.source_index.add_definition(constant: class_name, definition: name_node)
+              typing.source_index.add_definition(constant: class_name, definition: name_node, declaration: node)
             end
 
             if super_node
@@ -1576,7 +1596,7 @@ module Steep
             end
 
             if module_name
-              constr.typing.source_index.add_definition(constant: module_name, definition: name_node)
+              constr.typing.source_index.add_definition(constant: module_name, definition: name_node, declaration: node)
             end
 
             with_module_constr(node, module_name) do |constructor|
@@ -2266,6 +2286,9 @@ module Steep
             end
             var_name = asgn.children[0] #: Symbol
 
+            # `break` in the body jumps from the loop, and the value of `next` is ignored
+            loop_break_context = TypeInference::Context::BreakContext.new(break_type: nil, break_hint: hint, next_type: nil)
+
             if var_type
               if body
                 body_constr = constr.update_type_env do |type_env|
@@ -2273,6 +2296,7 @@ module Steep
                   pins = type_env.pin_local_variables(nil)
                   type_env.merge(local_variable_types: pins)
                 end
+                body_constr = body_constr.update_context {|context| context.with(break_context: loop_break_context) }
 
                 typing.cursor_context.set_body_context(node, body_constr.context)
                 _, _, body_context = body_constr.synthesize(body).to_ary
@@ -2284,9 +2308,13 @@ module Steep
                 constr = self
               end
 
-              add_typing(node, type: collection_type, constr: constr)
+              add_typing(node, type: loop_type(collection_type, body), constr: constr)
             else
-              constr = synthesize_children(node, skips: [collection])
+              constr =
+                constr
+                  .update_context {|context| context.with(break_context: loop_break_context) }
+                  .synthesize_children(node, skips: [collection])
+                  .update_context {|context| context.with(break_context: break_context) }
 
               constr.fallback_to_any(node) do
                 Diagnostic::Ruby::NoMethod.new(
@@ -2327,7 +2355,7 @@ module Steep
               _, body_constr =
                 constr
                   .update_type_env { body_env }
-                  .for_branch(body, break_context: TypeInference::Context::BreakContext.new(break_type: hint || AST::Builtin.nil_type, next_type: nil))
+                  .for_branch(body, break_context: TypeInference::Context::BreakContext.new(break_type: nil, break_hint: hint, next_type: nil))
                   .tap {|constr| typing.cursor_context.set_node_context(body, constr.context) }
                   .synthesize(body).to_ary
 
@@ -2336,7 +2364,7 @@ module Steep
               constr = constr.update_type_env { exit_env }
             end
 
-            add_typing(node, type: AST::Builtin.nil_type, constr: constr)
+            add_typing(node, type: loop_type(AST::Builtin.nil_type, body), constr: constr)
           end
 
         when :while_post, :until_post
@@ -2349,14 +2377,14 @@ module Steep
               for_loop =
                 cond_constr
                   .update_type_env {|env| env.merge(local_variable_types: env.pin_local_variables(nil)) }
-                  .for_branch(body, break_context: TypeInference::Context::BreakContext.new(break_type: hint || AST::Builtin.nil_type, next_type: nil))
+                  .for_branch(body, break_context: TypeInference::Context::BreakContext.new(break_type: nil, break_hint: hint, next_type: nil))
 
               typing.cursor_context.set_node_context(body, for_loop.context)
               _, _, body_context = for_loop.synthesize(body)
 
               constr = cond_constr.update_type_env {|env| env.join(env, body_context.type_env) }
 
-              add_typing(node, type: AST::Builtin.nil_type, constr: constr)
+              add_typing(node, type: loop_type(AST::Builtin.nil_type, body), constr: constr)
             else
               add_typing(node, type: AST::Builtin.nil_type, constr: cond_constr)
             end
@@ -2751,9 +2779,7 @@ module Steep
           send_type, constr =
             type_send(node, send_node: node, block_params: nil, block_body: nil, unwrap: true, tapp: tapp, hint: hint).to_ary
 
-          constr
-            .update_type_env { context.type_env.join(constr.context.type_env, context.type_env) }
-            .add_typing(node, type: union_type(send_type, AST::Builtin.nil_type))
+          constr.add_typing(node, type: union_type(send_type, AST::Builtin.nil_type))
         end
       when :block
         yield_self do
@@ -3204,7 +3230,8 @@ module Steep
         return_type = block_constr.synthesize_block(
           node: node,
           block_body: body_node,
-          block_type_hint: return_hint
+          block_type_hint: return_hint,
+          next_type: return_hint
         )
 
         return_type = return_type.subst(
@@ -3268,6 +3295,8 @@ module Steep
 
     KNOWN_PURE_METHODS = Set[
       MethodName("::Array#[]"),
+      MethodName("::Array#first"),
+      MethodName("::Array#last"),
       MethodName("::Hash#[]")
     ]
 
@@ -3331,7 +3360,9 @@ module Steep
 
           if call.is_a?(TypeInference::MethodCall::Typed)
             if (pure_call, type = constr.context.type_env.pure_method_calls.fetch(node, nil))
-              if type
+              # Preferring the cached type unconditionally discards the narrower type from re-typing against a narrowed receiver.
+              # `untyped` is a subtype of everything, so it needs the explicit check not to replace a refined cached type.
+              if type && (call.return_type.is_a?(AST::Types::Any) || constr.no_subtyping?(sub_type: call.return_type, super_type: type))
                 call = pure_call.update(node: node, return_type: type)
                 constr.add_typing(node, type: call.return_type)
               end
@@ -3515,6 +3546,7 @@ module Steep
         end
       end
 
+      receiver_env = constr.context.type_env
       if unwrap
         recv_type = unwrap(recv_type)
       end
@@ -3547,6 +3579,10 @@ module Steep
           else
             constr = constr.synthesize_children(node, skips: [receiver])
           end
+
+          constr.typing.add_error(
+            Diagnostic::Ruby::UntypedReceiver.new(node: node, method_name: method_name)
+          )
 
           constr.add_call(
             TypeInference::MethodCall::Untyped.new(
@@ -3583,14 +3619,26 @@ module Steep
           end
         end
 
+      if node.type == :csend
+        # The receiver runs even when &. skips the arguments and method call.
+        constr = constr.update_type_env do |env|
+          joined = receiver_env.join(env, receiver_env)
+          if (call, call_type = env.pure_method_calls[node])
+            joined.add_pure_call(node, call, call_type)
+          else
+            joined
+          end
+        end
+      end
+
       Pair.new(type: type, constr: constr)
     end
 
     def builder_config
       Interface::Builder::Config.new(
         self_type: self_type,
-        class_type: module_context.module_type,
-        instance_type: module_context.instance_type,
+        class_type: context.class_type,
+        instance_type: context.instance_type,
         variable_bounds: context.variable_context.upper_bounds
       )
     end
@@ -3825,6 +3873,36 @@ module Steep
       [method_type, false, Interface::Substitution.empty]
     end
 
+    def param_variable?(method_type, var)
+      return true if method_type.type.params&.free_variables&.include?(var)
+
+      if block = method_type.block
+        return true if block.type.params&.free_variables&.include?(var)
+        return true if block.self_type&.free_variables&.include?(var)
+      end
+
+      false
+    end
+
+    def jump_values(body, type)
+      values = [] #: Array[[Parser::AST::Node, AST::Types::t]]
+
+      if body
+        each_jump_node(body) do |node|
+          if node.type == type && typing.has_type?(node)
+            value = node.children[0] #: Parser::AST::Node?
+            values << [node, value ? typing.type_of(node: value) : AST::Builtin.nil_type]
+          end
+        end
+      end
+
+      values
+    end
+
+    def loop_type(result_type, body)
+      union_type(result_type, *jump_values(body, :break).map {|_, type| type })
+    end
+
     def eliminate_vars(type, variables, to: AST::Builtin.any_type)
       if variables.empty?
         type
@@ -3955,7 +4033,7 @@ module Steep
         else
           params, _block = forward_arg_type
 
-          checker.with_context(self_type: self_type, instance_type: context.module_context.instance_type, class_type: context.module_context.module_type, constraints: constraints) do
+          checker.with_context(self_type: self_type, instance_type: context.instance_type, class_type: context.class_type, constraints: constraints) do
             result = checker.check_method_params(
               :"... (argument forwarding)",
               Subtyping::Relation.new(
@@ -4072,8 +4150,8 @@ module Steep
       constraints = Subtyping::Constraints.new(unknowns: type_params.map(&:name))
       ccontext = Subtyping::Constraints::Context.new(
         self_type: self_type,
-        instance_type: module_context.instance_type,
-        class_type: module_context.module_type,
+        instance_type: context.instance_type,
+        class_type: context.class_type,
         variance: variance
       )
 
@@ -4119,11 +4197,33 @@ module Steep
               end
             end
 
+            # The solution of the type variables from the hint, when they occur only in the return types
+            #
+            # The type variables are solved after the block body, and the hint is applied then.
+            # This tentative solution types the block body.
+            hint_subst = nil #: Interface::Substitution?
+
             if hint && !fvs.empty?
               if hint.free_variables.subset?(self_type.free_variables)
-                if check_relation(sub_type: method_type.type.return_type, super_type: hint, constraints: constraints).success?
-                  method_type, solved, s = apply_solution(errors, node: node, method_type: method_type) do
-                    constraints.solution(checker, variables: fvs, context: ccontext)
+                if fvs.none? { param_variable?(method_type, _1) }
+                  hint_constraints = Subtyping::Constraints.new(unknowns: type_params.map(&:name))
+                  upper_bounds.each do |name, upper_bound|
+                    hint_constraints.add(name, super_type: upper_bound, skip: true)
+                  end
+
+                  if check_relation(sub_type: method_type.type.return_type, super_type: hint, constraints: hint_constraints).success?
+                    begin
+                      hint_subst = hint_constraints.solution(checker, variables: fvs, context: ccontext)
+                    rescue Subtyping::Constraints::UnsatisfiableConstraint
+                      # The hint is ignored
+                    end
+                  end
+                else
+                  # The type variables occur in the parameters, which are typed before the block body
+                  if check_relation(sub_type: method_type.type.return_type, super_type: hint, constraints: constraints).success?
+                    method_type, solved, s = apply_solution(errors, node: node, method_type: method_type) do
+                      constraints.solution(checker, variables: fvs, context: ccontext)
+                    end
                   end
                 end
 
@@ -4144,7 +4244,7 @@ module Steep
                 block_block_hint: nil,
                 block_annotations: block_annotations,
                 block_self_hint: method_type.block.self_type,
-                node_type_hint: method_type.type.return_type
+                node_type_hint: hint || method_type.type.return_type
               )
 
               block_constr = block_constr.with_new_typing(
@@ -4212,20 +4312,26 @@ module Steep
 
               if solved
                 # Ready for type check the body of the block
-                block_constr = block_constr.update_type_env {|env| env.subst(s) }
+                block_subst = hint_subst ? s.merge(hint_subst) : s
+                block_constr = block_constr.update_type_env {|env| env.subst(block_subst) }
                 block_constr = block_constr.update_context {|context|
                   context.with(
-                    self_type: context.self_type.subst(s),
-                    type_env: context.type_env.subst(s),
-                    block_context: context.block_context&.subst(s),
-                    break_context: context.break_context&.subst(s)
+                    self_type: context.self_type.subst(block_subst),
+                    type_env: context.type_env.subst(block_subst),
+                    block_context: context.block_context&.subst(block_subst),
+                    break_context: context.break_context&.subst(block_subst)
                   )
                 }
+
+                block_type_hint = method_type.block.type.return_type
+                block_type_hint = block_type_hint.subst(hint_subst) if hint_subst
 
                 block_body_type = block_constr.synthesize_block(
                   node: node,
                   block_body: block_body,
-                  block_type_hint: method_type.block.type.return_type
+                  block_type_hint: block_type_hint,
+                  next_type: method_type.block.type.return_type,
+                  constraints: constraints
                 )
 
                 if method_type.block && method_type.block.self_type
@@ -4244,17 +4350,30 @@ module Steep
                                         super_type: method_type.block.type.return_type,
                                         constraints: constraints)
 
+                solution = nil #: Interface::Substitution?
+
                 if result.success?
                   # Successfully type checked the body
-                  method_type, solved, _ = apply_solution(errors, node: node, method_type: method_type) do
-                    constraints.solution(checker, variables: type_param_names, context: ccontext)
+                  method_type, solved, solution = apply_solution(errors, node: node, method_type: method_type) do
+                    # Solving without the hint first, because the hint is added to `constraints` destructively.
+                    # The constraints without the hint have a solution if the ones with the hint have.
+                    subst = constraints.solution(checker, variables: type_param_names, context: ccontext)
+
+                    if hint_subst
+                      # The hint is applied when the type variables have a solution with it, and ignored otherwise
+                      hint or raise
+                      if check_relation(sub_type: method_type.type.return_type, super_type: hint, constraints: constraints).success?
+                        begin
+                          subst = constraints.solution(checker, variables: type_param_names, context: ccontext)
+                        rescue Subtyping::Constraints::UnsatisfiableConstraint
+                          # The hint is ignored
+                        end
+                      end
+                    end
+
+                    subst
                   end
                   method_type = eliminate_vars(method_type, type_param_names) unless solved
-
-                  return_type = method_type.type.return_type
-                  if break_type = block_annotations.break_type
-                    return_type = union_type(break_type, return_type)
-                  end
                 else
                   # The block body has incompatible type
                   errors << Diagnostic::Ruby::BlockBodyTypeMismatch.new(
@@ -4265,8 +4384,22 @@ module Steep
                   )
 
                   method_type = eliminate_vars(method_type, type_param_names)
-                  return_type = method_type.type.return_type
                 end
+
+                # The block call evaluates to the values of `break` too
+                # Their types are from `@type break` annotation if it is given
+                # Otherwise they are the types of the values, with the solution of the type variables that the return type has
+                break_types =
+                  if break_type = block_annotations.break_type
+                    [break_type]
+                  else
+                    block_constr.jump_values(block_body, :break).map do |_, type|
+                      type = type.subst(solution) if solution
+                      eliminate_vars(type, type_param_names)
+                    end
+                  end
+
+                return_type = union_type(method_type.type.return_type, *break_types)
 
                 block_constr.typing.save!
               else
@@ -4648,26 +4781,26 @@ module Steep
         end
       ).build(type_env)
 
-      break_type = if block_annotations.break_type
-                     union_type(node_type_hint, block_annotations.break_type)
-                   else
-                     node_type_hint
-                   end
-
       block_context = TypeInference::Context::BlockContext.new(
         body_type: block_annotations.block_type
       )
+      break_type = block_annotations.break_type
       break_context = TypeInference::Context::BreakContext.new(
-        break_type: break_type || AST::Builtin.any_type,
+        break_type: break_type,
+        break_hint: break_type || node_type_hint,
         next_type: block_next_type || AST::Builtin.any_type
       )
 
       self_type = block_self_hint || self.self_type
       module_context = self.module_context
+      instance_type = context.instance_type
+      class_type = context.class_type
 
       if implements = block_annotations.implement_module_annotation
         module_context = default_module_context(implements.name, nesting: nesting)
         self_type = module_context.module_type
+        instance_type = module_context.instance_type
+        class_type = module_context.module_type
       end
 
       if annotation_self_type = block_annotations.self_type
@@ -4690,6 +4823,8 @@ module Steep
           module_context: module_context,
           break_context: break_context,
           self_type: self_type,
+          instance_type: instance_type,
+          class_type: class_type,
           type_env: type_env,
           call_context: self.context.call_context,
           variable_context: variable_context
@@ -4697,9 +4832,32 @@ module Steep
       )
     end
 
-    def synthesize_block(node:, block_type_hint:, block_body:)
+    def synthesize_block(node:, block_type_hint:, block_body:, next_type: nil, constraints: Subtyping::Constraints.empty)
       if block_body
         body_type, _, context = synthesize(block_body, hint: block_context&.body_type || block_type_hint)
+
+        # The block evaluates to the values of `next` too
+        # The values that are incompatible with `next_type` are reported at the `next`, and are not included in the type of the block
+        next_types = jump_values(block_body, :next).filter_map do |next_node, type|
+          if next_type
+            result = check_relation(sub_type: type, super_type: next_type, constraints: constraints)
+
+            if result.failure?
+              typing.add_error(
+                Diagnostic::Ruby::BreakTypeMismatch.new(
+                  node: next_node,
+                  expected: next_type,
+                  actual: type,
+                  result: result
+                )
+              )
+              next
+            end
+          end
+
+          type
+        end
+        body_type = union_type(body_type, *next_types)
 
         if annotated_body_type = block_context&.body_type
           if result = no_subtyping?(sub_type: body_type, super_type: annotated_body_type)
@@ -4800,18 +4958,21 @@ module Steep
 
       return unless member_decl_count == 1
 
-      expected_instance_method_names = (module_context.instance_definition&.methods || {}).each.with_object(Set[]) do |(name, method), set|
-        if method.implemented_in
-          if method.implemented_in == module_context.instance_definition&.type_name
-            set << name
+      expected_instance_method_names = Set[] #: Set[Symbol]
+      if instance_definition = module_context.instance_definition
+        instance_definition.methods.each do |name, method|
+          if method.implemented_in == instance_definition.type_name
+            expected_instance_method_names << name
           end
         end
       end
-      expected_module_method_names = (module_context.module_definition&.methods || {}).each.with_object(Set[]) do |(name, method), set|
-        if name != :new
-          if method.implemented_in
-            if method.implemented_in == module_context.module_definition&.type_name
-              set << name
+
+      expected_module_method_names = Set[] #: Set[Symbol]
+      if module_definition = module_context.module_definition
+        module_definition.methods.each do |name, method|
+          if name != :new
+            if method.implemented_in == module_definition.type_name
+              expected_module_method_names << name
             end
           end
         end
@@ -5100,8 +5261,8 @@ module Steep
         context = Subtyping::Constraints::Context.new(
           variance: Subtyping::VariableVariance.from_type(union_type(type, var)),
           self_type: self_type,
-          instance_type: module_context.instance_type,
-          class_type: module_context.module_type
+          instance_type: self.context.instance_type,
+          class_type: self.context.class_type
         )
 
         variables = (type.free_variables + [var.name]).filter_map do |name|

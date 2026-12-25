@@ -49,7 +49,8 @@ module Steep
       # * `name` is the fully qualified name of the entity -- a constant (`::Foo::Bar`), an instance method (`::Foo#bar`),
       #   a singleton method (`::Foo.bar`), an interface (`::_Foo`), a type alias (`::foo`), or a global variable (`$foo`),
       #   which tells the kind of the entity by its syntax
-      # * The location is in LSP convention -- 0-origin lines and characters, end-exclusive
+      # * The location is of the name, in LSP convention -- 0-origin lines and characters, end-exclusive
+      # * `full_range` is the range of the whole definition, like `class Foo ... end`, and `nil` for the references
       # * `kind` is the kind of the declaration that an RBS definition entry comes from, and `nil` for the references and
       #   the definitions in Ruby code
       #
@@ -60,6 +61,9 @@ module Steep
         # The kind of the RBS declaration -- a class alias is a `:class` and a module alias is a `:module`, and an
         # attribute is `:attribute` for both of its reader and writer methods
         type kind = :class | :module | :interface | :type_alias | :constant | :global | :method | :attribute
+
+        # `[start_line, start_character, end_line, end_character]`
+        type range = [Integer, Integer, Integer, Integer]
 
         attr_reader name: String
 
@@ -75,13 +79,15 @@ module Steep
 
         attr_reader end_character: Integer
 
+        attr_reader full_range: range?
+
         # Array representation of an entry for `$/steep/typecheck/progress` notifications
         #
-        # `[name, code, start_line, start_character, end_line, end_character]`
+        # `[name, code, start_line, start_character, end_line, end_character]`, followed by the four integers of `full_range` if any
         #
         type wire = Array[untyped]
 
-        def initialize: (name: String, role: role, start_line: Integer, start_character: Integer, end_line: Integer, end_character: Integer, ?kind: kind?) -> void
+        def initialize: (name: String, role: role, start_line: Integer, start_character: Integer, end_line: Integer, end_character: Integer, ?kind: kind?, ?full_range: range?) -> void
 
         # The role and the kind in an `Integer` -- the lowest bit is the role, and the other bits are the kind, `0` for `nil`
         def code: () -> Integer
@@ -113,9 +119,16 @@ module Steep
 
         attr_reader end_character: Integer
 
-        def initialize: (path: Pathname, source: source, start_line: Integer, start_character: Integer, end_line: Integer, end_character: Integer) -> void
+        # The range of the whole definition, `nil` for the references
+        attr_reader full_range: Entry::range?
 
+        def initialize: (path: Pathname, source: source, start_line: Integer, start_character: Integer, end_line: Integer, end_character: Integer, ?full_range: Entry::range?) -> void
+
+        # The range of the name
         def lsp_range: () -> lsp_range
+
+        # The range of the whole definition, or the one of the name for the references
+        def lsp_full_range: () -> lsp_range
       end
 
       # An RBS declaration found by `#rbs_definitions`
@@ -189,8 +202,11 @@ module Steep
 
       KINDS: Hash[Integer, Entry::kind]
 
-      # Number of `Integer`s that represent one entry
-      ENTRY_SIZE: Integer
+      # Number of `Integer`s that represent one reference
+      REFERENCE_SIZE: Integer
+
+      # Number of `Integer`s that represent one definition, which has the full range after the range of the name
+      DEFINITION_SIZE: Integer
 
       # Results of type checking Ruby code
       @sources: Hash[Pathname, FileResult]
@@ -219,14 +235,14 @@ module Steep
 
       def self.method_call_location: (Parser::AST::Node node) -> Parser::Source::Range?
 
-      def self.push_entry: (Array[Entry] entries, Set[Array[untyped]] seen, name: String, role: Entry::role, location: Parser::Source::Range) -> void
+      def self.push_entry: (Array[Entry] entries, Set[Array[untyped]] seen, name: String, role: Entry::role, location: Parser::Source::Range, ?full_location: Parser::Source::Range?) -> void
 
       # Extracts the declarations and the type references in the RBS files (and inline RBS in Ruby files) of the environment,
       # grouped by the path of the file
       #
-      # See `RBSEntryBuilder` for the details.
+      # `paths` limits the files to the ones with the names of the buffers. See `RBSEntryBuilder` for the details.
       #
-      def self.rbs_entries_by_path: (RBS::Environment env) -> Hash[Pathname, Array[Entry]]
+      def self.rbs_entries_by_path: (RBS::Environment env, ?paths: Set[Pathname]?) -> Hash[Pathname, Array[Entry]]
 
       attr_reader pool: NamePool
 
@@ -314,6 +330,15 @@ module Steep
       # Appends the locations of the entries of the name and the role (the code of the role, without the kind) in the
       # packed `array` to `locations`
       def collect_locations: (Array[Location] locations, Array[Integer] array, Integer id, Integer role_code, path: Pathname, source: Location::source) -> void
+
+      # Returns the number of `Integer`s of the packed entry with the code
+      def entry_size: (Integer code) -> Integer
+
+      # Returns the number of the entries in the packed `array`
+      def count_entries: (Array[Integer] array) -> Integer
+
+      # Returns the location of the entry that starts at the `index` in the packed `array`
+      def unpack_location: (Array[Integer] array, Integer index, path: Pathname, source: Location::source) -> Location
 
       def release_entries: (Hash[Integer, Hash[Pathname, Integer]] name_paths, Pathname path, Array[Integer] array) -> void
 

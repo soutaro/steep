@@ -26,6 +26,8 @@ class TypingTest < Minitest::Test
       break_context: nil,
       module_context: nil,
       self_type: parse_type("::Object"),
+      instance_type: parse_type("::Object"),
+      class_type: parse_type("singleton(::Object)"),
       type_env: TypeEnv.new(constant_env),
       call_context: Steep::TypeInference::MethodCall::TopLevelContext.new,
       variable_context: Context::TypeVariableContext.empty

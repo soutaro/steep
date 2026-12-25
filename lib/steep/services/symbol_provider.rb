@@ -155,7 +155,8 @@ module Steep
           end
         when RBS::AST::Members::Include, RBS::AST::Members::Extend, RBS::AST::Members::Prepend,
              RBS::Types::ClassInstance, RBS::Types::ClassSingleton, RBS::Types::Interface, RBS::Types::Alias,
-             RBS::AST::Declarations::Class::Super, RBS::AST::Declarations::Module::Self
+             RBS::AST::Declarations::Class::Super, RBS::AST::Declarations::Module::Self,
+             RBS::AST::Declarations::Module::SingletonSelf
           result.type_name = node.name
         end
       end

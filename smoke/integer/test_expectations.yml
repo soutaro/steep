@@ -53,6 +53,16 @@
     code: Ruby::UnknownConstant
   - range:
       start:
+        line: 12
+        character: 30
+      end:
+        line: 12
+        character: 33
+    severity: ERROR
+    message: Method `new` is called on `untyped` receiver
+    code: Ruby::UntypedReceiver
+  - range:
+      start:
         line: 13
         character: 10
       end:
@@ -91,6 +101,16 @@
     severity: ERROR
     message: 'Cannot find the declaration of constant: `WithToI`'
     code: Ruby::UnknownConstant
+  - range:
+      start:
+        line: 18
+        character: 28
+      end:
+        line: 18
+        character: 31
+    severity: ERROR
+    message: Method `new` is called on `untyped` receiver
+    code: Ruby::UntypedReceiver
   - range:
       start:
         line: 19
