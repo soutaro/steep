@@ -105,7 +105,7 @@ module Steep
           sleep 0.5
           next unless running?
 
-          stderr.puts "Steep server started (PID: #{File.read(pid_path).strip})"
+          stderr.puts "Steep server started (PID: #{File.read(pid_path).to_i})"
           return true
         end
 

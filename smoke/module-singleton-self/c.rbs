@@ -1,0 +1,7 @@
+class Copyable
+  def copy: () -> instance
+end
+
+module CopyHelper : Copyable
+  def copy_twice: () -> Copyable
+end
