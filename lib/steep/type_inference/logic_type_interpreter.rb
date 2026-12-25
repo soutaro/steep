@@ -791,7 +791,7 @@ module Steep
           # `Klass < Klass` is false, so instances of exactly `Klass` may reach the falsy branch
           instance_type = factory.instance_type(klass)
           truthy_types.each do |ty|
-            if subtyping?(sub_type: instance_type, super_type: ty) && falsy_types.none? {|falsy| subtyping?(sub_type: ty, super_type: falsy) }
+            if direct_instance_type?(ty, instance_type) && falsy_types.none? {|falsy| subtyping?(sub_type: ty, super_type: falsy) }
               falsy_types << ty
             end
           end
@@ -801,6 +801,28 @@ module Steep
           truthy_types.empty? ? nil : AST::Types::Union.build(types: truthy_types),
           falsy_types.empty? ? nil : AST::Types::Union.build(types: falsy_types)
         ]
+      end
+
+      # Returns `true` if a direct instance of the class of `instance_type` may have `type`, given that `type` is a subtype of `instance_type`
+      #
+      # `Integer <: 1` doesn't hold, but the class of `1` is `Integer`.
+      # So the types that are more specific than the instance type of their class have to be tested with their class.
+      def direct_instance_type?(type, instance_type)
+        case type
+        when AST::Types::Literal, AST::Types::Proc
+          subtyping?(sub_type: instance_type, super_type: type.back_type)
+        when AST::Types::Tuple
+          subtyping?(sub_type: instance_type, super_type: AST::Builtin::Array.instance_type(fill_untyped: true))
+        when AST::Types::Record
+          subtyping?(sub_type: instance_type, super_type: AST::Builtin::Hash.instance_type(fill_untyped: true))
+        when AST::Types::Intersection
+          # Any object can `extend` modules, so only the types that are subtypes of `instance_type` tell something about the class
+          type.types.all? do |ty|
+            no_subtyping?(sub_type: ty, super_type: instance_type) || direct_instance_type?(ty, instance_type)
+          end
+        else
+          subtyping?(sub_type: instance_type, super_type: type)
+        end
       end
 
       def type_case_select(type, klass)
