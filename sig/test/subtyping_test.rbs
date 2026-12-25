@@ -15,6 +15,7 @@ class SubtypingTest < Minitest::Test
 
   Failure: untyped
 
+  # The type names are kept as they are written, like `String` for `::String`
   def parse_type: (untyped string, checker: untyped, ?variables: untyped) -> untyped
 
   def parse_method_type: (untyped string, checker: untyped, ?variables: untyped) -> untyped
@@ -106,6 +107,12 @@ class SubtypingTest < Minitest::Test
   def test_nominal_typing2: () -> untyped
 
   def test_literal_alias_union: () -> untyped
+
+  def test_literal_union_membership: () -> untyped
+
+  def test_literal_union_with_unknown_variable: () -> untyped
+
+  def test_literal_hash: () -> untyped
 
   def test_logic_type: () -> untyped
 

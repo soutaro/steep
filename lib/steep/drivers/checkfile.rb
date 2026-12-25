@@ -101,20 +101,17 @@ module Steep
 
         Steep.logger.info { "Starting #{count} workers for #{files.size} files..." }
 
-        typecheck_workers = Server::WorkerProcess.start_typecheck_workers(
+        launcher = Server::WorkerLauncher.create(
           steepfile: project.steepfile_path,
-          args: [],
-          delay_shutdown: true,
           steep_command: jobs_option.steep_command,
-          count: count
+          typecheck_count: count
         )
 
         master = Server::Master.new(
           project: project,
           reader: server_reader,
           writer: server_writer,
-          interaction_worker: nil,
-          typecheck_workers: typecheck_workers
+          launcher: launcher
         )
         master.typecheck_automatically = false
 
@@ -131,20 +128,13 @@ module Steep
         stdin_input.each do |path, content|
           uri = PathHelper.to_uri(project.absolute_path(path))
 
-          master.broadcast_notification(
+          # The master records the content, and sends it to the worker that type checks the file
+          client_writer.write(
             {
               method: "textDocument/didChange",
               params: {
-              textDocument: { uri: uri, version: 0 },
-              contentChanges: [{ text: content }]
-              }
-            }
-          )
-          master.broadcast_notification(
-            {
-              method: "textDocument/didSave",
-              params: {
-                textDocument: { uri: uri }
+                textDocument: { uri: uri, version: 0 },
+                contentChanges: [{ text: content }]
               }
             }
           )
@@ -168,7 +158,10 @@ module Steep
         end
 
         request.needs_response = true
-        master.start_type_check(request: request, last_request: nil, report_progress_threshold: 0)
+        # The main loop starts the type check, which may be forking the workers
+        master.job_queue << -> do
+          master.start_type_check(request: request, last_request: nil, report_progress_threshold: 0)
+        end
 
         Steep.logger.info { "Starting type checking: #{request_guid}" }
 

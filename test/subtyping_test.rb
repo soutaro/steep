@@ -75,14 +75,15 @@ end
   Constraints = Subtyping::Constraints
   Failure = Subtyping::Result::Failure
 
+  # The type names are kept as they are written, like `String` for `::String`
   def parse_type(string, checker:, variables: [])
     type = RBS::Parser.parse_type(string, variables: variables)
-    checker.factory.type(type)
+    checker.factory.for_unresolved_type_names.type(type)
   end
 
   def parse_method_type(string, checker:, variables: [])
     type = RBS::Parser.parse_method_type(string, variables: variables)
-    checker.factory.method_type type
+    checker.factory.for_unresolved_type_names.method_type type
   end
 
   def parse_relation(sub_type, super_type, checker:)
@@ -600,17 +601,11 @@ end
         constraints: Subtyping::Constraints.empty
       )
 
-      # Cached because the relation does not have free variables
+      # Cached without the context because the relation does not have free variables
       assert_operator(
-        checker.cache.subtypes,
+        checker.cache.ground_subtypes,
         :key?,
-        [
-          parse_relation("::Integer", "::Object", checker: checker),
-          AST::Types::Self.new,
-          AST::Types::Instance.new,
-          AST::Types::Class.new,
-          {}
-        ]
+        parse_relation("::Integer", "::Object", checker: checker)
       )
     end
   end
@@ -955,6 +950,44 @@ type c = a | b
       assert_success_check checker, "1", "::c"
       assert_success_check checker, '"z"', "::c"
     end
+  end
+
+  def test_literal_union_membership
+    with_checker <<-EOF do |checker|
+type enum_t = 1 | 2 | 3 | "a" | "b" | :c
+    EOF
+      assert_success_check checker, "1", "::enum_t"
+      assert_success_check checker, '"b"', "::enum_t"
+      assert_success_check checker, ":c", "::enum_t"
+
+      assert_fail_check checker, "4", "::enum_t"
+      assert_fail_check checker, '"c"', "::enum_t"
+      assert_fail_check checker, ":a", "::enum_t"
+    end
+  end
+
+  def test_literal_union_with_unknown_variable
+    with_checker do |checker|
+      constraints = Constraints.new(unknowns: [:X])
+
+      # The literal-membership fast path must not apply to unions with unknown
+      # type variables: the constraint has to be recorded.
+      assert_success_check(
+        checker,
+        "1",
+        parse_type("X | 2", checker: checker, variables: [:X]),
+        constraints: constraints
+      )
+
+      assert_operator constraints, :unknown?, :X
+      assert_equal parse_type("1", checker: checker), constraints.lower_bound(:X)
+    end
+  end
+
+  def test_literal_hash
+    assert_equal AST::Types::Literal.new(value: 1).hash, AST::Types::Literal.new(value: 1).hash
+    refute_equal AST::Types::Literal.new(value: 1).hash, AST::Types::Literal.new(value: 2).hash
+    refute_equal AST::Types::Literal.new(value: "a").hash, AST::Types::Literal.new(value: "b").hash
   end
 
   def test_logic_type

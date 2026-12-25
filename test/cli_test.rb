@@ -69,13 +69,13 @@ end
       if Gem.win_platform?
         (current_dir + "wrap-steep.bat").write(<<-EOF)
 @echo off
-ECHO "This is Wrap!"
+ECHO "This is Wrap!" 1>&2
 steep %*
         EOF
         stdout, status = sh(*steep, "check", "--steep-command=./wrap-steep.bat")
       else
         (current_dir + "wrap-steep.sh").write(<<-EOF)
-echo "This is Wrap!"
+echo "This is Wrap!" >&2
 steep $@
         EOF
         FileUtils.chmod("u+x", current_dir + "wrap-steep.sh")
@@ -84,6 +84,52 @@ steep $@
 
       assert_predicate status, :success?, stdout
       assert_match(/No type error detected\./, stdout)
+    end
+  end
+
+  def test_check_exits_when_worker_exits_unexpectedly
+    in_tmpdir do
+      (current_dir + "Steepfile").write(<<-EOF)
+target :app do
+  check "foo.rb"
+end
+      EOF
+
+      (current_dir + "foo.rb").write(<<-EOF)
+1 + 2
+      EOF
+
+      if Gem.win_platform?
+        (current_dir + "dead-worker.bat").write(<<-EOF)
+@echo off
+exit /b 1
+        EOF
+        steep_command = "./dead-worker.bat"
+      else
+        (current_dir + "dead-worker.sh").write(<<-EOF)
+#!/bin/sh
+exit 1
+        EOF
+        FileUtils.chmod("u+x", current_dir + "dead-worker.sh")
+        steep_command = "./dead-worker.sh"
+      end
+
+      log = current_dir + "output.log"
+      pid = Bundler.with_unbundled_env do
+        spawn(env_vars, *steep, "check", "--steep-command=#{steep_command}", chdir: current_dir.to_s, out: log.to_s, err: log.to_s)
+      end
+
+      # `steep check` used to wait forever for the response to `shutdown` from the master that stopped on the exit of the worker
+      begin
+        _, status = Timeout.timeout(60) { Process.wait2(pid) }
+      rescue Timeout::Error
+        Process.kill(:KILL, pid)
+        Process.wait(pid)
+        flunk "steep check didn't exit: #{log.read}"
+      end
+
+      refute_predicate status, :success?, log.read
+      assert_match(/Unexpected worker process exit/, log.read)
     end
   end
 
@@ -1180,12 +1226,14 @@ end
         locations = result[:result][:locations]
         rbs_loc = locations.find { |l| l[:uri].end_with?("foo.rbs") }
         assert rbs_loc, "Expected RBS location for Foo in foo.rbs"
-        assert_equal({ start: { line: 0, character: 6 }, end: { line: 0, character: 9 } }, rbs_loc[:range])
+        assert_equal({ start: { line: 0, character: 6 }, end: { line: 0, character: 9 } }, rbs_loc[:targetSelectionRange])
+        assert_equal({ start: { line: 0, character: 0 }, end: { line: 2, character: 3 } }, rbs_loc[:targetRange])
         assert_equal "rbs", rbs_loc[:source]
 
         rb_loc = locations.find { |l| l[:uri].end_with?("foo.rb") }
         assert rb_loc, "Expected Ruby location for Foo in foo.rb"
-        assert_equal({ start: { line: 0, character: 6 }, end: { line: 0, character: 9 } }, rb_loc[:range])
+        assert_equal({ start: { line: 0, character: 6 }, end: { line: 0, character: 9 } }, rb_loc[:targetSelectionRange])
+        assert_equal({ start: { line: 0, character: 0 }, end: { line: 4, character: 3 } }, rb_loc[:targetRange])
         assert_equal "ruby", rb_loc[:source]
 
         stdout, status = sh(*steep, "query", "definition", "Foo#greet")
@@ -1198,12 +1246,14 @@ end
         locations = result[:result][:locations]
         rbs_loc = locations.find { |l| l[:uri].end_with?("foo.rbs") }
         assert rbs_loc, "Expected RBS location for Foo#greet in foo.rbs"
-        assert_equal({ start: { line: 1, character: 6 }, end: { line: 1, character: 11 } }, rbs_loc[:range])
+        assert_equal({ start: { line: 1, character: 6 }, end: { line: 1, character: 11 } }, rbs_loc[:targetSelectionRange])
+        assert_equal({ start: { line: 1, character: 2 }, end: { line: 1, character: 25 } }, rbs_loc[:targetRange])
         assert_equal "rbs", rbs_loc[:source]
 
         rb_loc = locations.find { |l| l[:uri].end_with?("foo.rb") }
         assert rb_loc, "Expected Ruby location for Foo#greet in foo.rb"
-        assert_equal({ start: { line: 1, character: 6 }, end: { line: 1, character: 11 } }, rb_loc[:range])
+        assert_equal({ start: { line: 1, character: 6 }, end: { line: 1, character: 11 } }, rb_loc[:targetSelectionRange])
+        assert_equal({ start: { line: 1, character: 2 }, end: { line: 3, character: 5 } }, rb_loc[:targetRange])
         assert_equal "ruby", rb_loc[:source]
       ensure
         sh(*steep, "server", "stop", err: [:child, :out])

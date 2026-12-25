@@ -54,19 +54,36 @@ module Steep
         end
       end
 
-      attr_reader :factory, :object_shape_cache, :union_shape_cache, :singleton_shape_cache, :implicitly_returns_nil
+      attr_reader :factory, :object_shape_cache, :union_shape_cache, :singleton_shape_cache, :closed_shape_cache, :implicitly_returns_nil
 
       def initialize(factory, implicitly_returns_nil:)
         @factory = factory
         @object_shape_cache = {}
         @union_shape_cache = {}
         @singleton_shape_cache = {}
+        @closed_shape_cache = {}
+        @method_overload_cache = {}
+        @method_overload_index = {}
+        @method_entry_cache = {}
+        @method_entry_index = {}
         @implicitly_returns_nil = implicitly_returns_nil
       end
 
       def shape(type, config)
+        if stats = Subtyping::Stats.active
+          stats.measure_shape(type) do
+            shape0(type, config)
+          end
+        else
+          shape0(type, config)
+        end
+      end
+
+      def shape0(type, config)
         Steep.logger.tagged(-> { "shape(#{type})" }) do
-          if shape = raw_shape(type, config)
+          if closed_shape?(type)
+            closed_shape(type, config)
+          elsif shape = raw_shape(type, config)
             # Optimization that skips unnecessary substitution
             if type.free_variables.include?(AST::Types::Self.instance)
               shape
@@ -87,6 +104,40 @@ module Steep
         end
 
         cache[key] = yield
+      end
+
+      def closed_shape?(type)
+        type.free_variables.empty? && (closed_shape_cache.key?(type) || config_free_shape?(type))
+      end
+
+      def closed_shape(type, config)
+        closed_shape_cache.fetch(type) do
+          closed_shape_cache[type] = raw_shape(type, config)
+        end
+      end
+
+      def cached_raw_shape(type, config)
+        if closed_shape?(type)
+          closed_shape(type, config)
+        else
+          raw_shape(type, config)
+        end
+      end
+
+      def config_free_shape?(type)
+        case type
+        when AST::Types::Name::Instance, AST::Types::Name::Singleton, AST::Types::Literal, AST::Types::Nil,
+             AST::Types::Boolean, AST::Types::Logic::Base, AST::Types::Proc, AST::Types::Tuple, AST::Types::Record
+          true
+        when AST::Types::Union, AST::Types::Intersection
+          type.types.all? {|ty| config_free_shape?(ty) }
+        when AST::Types::Name::Alias
+          # The free variables of an alias type do not include the ones in its expansion
+          expanded = factory.expand_alias(type)
+          expanded.free_variables.empty? && config_free_shape?(expanded)
+        else
+          false
+        end
       end
 
       def raw_shape(type, config)
@@ -125,7 +176,7 @@ module Steep
               subst = class_subst(name).update(self_type: union)
               shapes << object_shape(name.name).subst(subst, type: union)
             else
-              shapes.concat(types.map {|ty| raw_shape(ty, config) or return })
+              shapes.concat(types.map {|ty| cached_raw_shape(ty, config) or return })
             end
           end
 
@@ -134,12 +185,12 @@ module Steep
           end
         when AST::Types::Intersection
           shapes = type.types.map do |type|
-            raw_shape(type, config) or return
+            cached_raw_shape(type, config) or return
           end
           intersection_shape(type, shapes)
         when AST::Types::Name::Alias
           expanded = factory.expand_alias(type)
-          if shape = raw_shape(expanded, config)
+          if shape = cached_raw_shape(expanded, config)
             shape.update(type: type)
           end
         when AST::Types::Literal
@@ -273,32 +324,33 @@ module Steep
 
       def singleton_shape(type_name)
         singleton_shape_cache[type_name] ||= begin
-          shape = Interface::Shape.new(type: AST::Types::Name::Singleton.new(name: type_name), private: true)
           definition = factory.definition_builder.build_singleton(type_name)
 
-          definition.methods.each do |name, method|
-            Steep.logger.tagged(-> { "method = #{type_name}.#{name}" }) do
-              overloads = method.defs.map do |type_def|
-                method_name = method_name_for(type_def, name)
-                method_type = factory.method_type(type_def.type)
-                method_type = replace_primitive_method(method_name, type_def, method_type)
-                method_type = replace_kernel_class(method_name, type_def, method_type) { AST::Builtin::Class.instance_type }
-                method_type = add_implicitly_returns_nil(type_def.each_annotation, method_type)
-                Shape::MethodOverload.new(method_type, [type_def])
-              end
+          # The entries are built when they are requested, not to resolve and convert all of the methods of the definition
+          entries = Interface::Shape::DefinitionEntries.new(definition.methods) do |name, method|
+            if name == :class
+              Steep.logger.tagged(-> { "method = #{type_name}.#{name}" }) do
+                overloads = method.defs.map do |type_def|
+                  build_method_overload(name, type_def, AST::Builtin::Class.instance_type)
+                end
 
-              shape.methods[name] = Interface::Shape::Entry.new(method_name: name, private_method: method.private?, overloads: overloads)
+                Interface::Shape::Entry.new(method_name: name, private_method: method.private?, overloads: overloads)
+              end
+            else
+              shared_method_entry(name, method)
             end
           end
 
-          shape
+          Interface::Shape.new(
+            type: AST::Types::Name::Singleton.new(name: type_name),
+            private: true,
+            methods: Interface::Shape::Methods.new(substs: [], methods: entries)
+          )
         end
       end
 
       def object_shape(type_name)
         object_shape_cache[type_name] ||= begin
-          shape = Interface::Shape.new(type: AST::Builtin.bottom_type, private: true)
-
           case
           when type_name.class?
             definition = factory.definition_builder.build_instance(type_name)
@@ -308,25 +360,126 @@ module Steep
 
           definition or raise
 
-          definition.methods.each do |name, method|
-            Steep.logger.tagged(-> { "method = #{type_name}##{name}" }) do
-              overloads = method.defs.map do |type_def|
-                method_name = method_name_for(type_def, name)
-                method_type = factory.method_type(type_def.type)
-                method_type = replace_primitive_method(method_name, type_def, method_type)
-                if type_name.class?
-                  method_type = replace_kernel_class(method_name, type_def, method_type) { AST::Types::Name::Singleton.new(name: type_name) }
+          # The entries are built when they are requested, not to resolve and convert all of the methods of the definition
+          entries = Interface::Shape::DefinitionEntries.new(definition.methods) do |name, method|
+            if name == :class && type_name.class?
+              Steep.logger.tagged(-> { "method = #{type_name}##{name}" }) do
+                singleton_type = AST::Types::Name::Singleton.new(name: type_name)
+                overloads = method.defs.map do |type_def|
+                  build_method_overload(name, type_def, singleton_type)
                 end
-                method_type = add_implicitly_returns_nil(type_def.each_annotation, method_type)
-                Shape::MethodOverload.new(method_type, [type_def])
-              end
 
-              shape.methods[name] = Interface::Shape::Entry.new(method_name: name, private_method: method.private?, overloads: overloads)
+                Interface::Shape::Entry.new(method_name: name, private_method: method.private?, overloads: overloads)
+              end
+            else
+              shared_method_entry(name, method)
             end
           end
 
-          shape
+          Interface::Shape.new(
+            type: AST::Builtin.bottom_type,
+            private: true,
+            methods: Interface::Shape::Methods.new(substs: [], methods: entries)
+          )
         end
+      end
+
+      def shared_method_entry(name, method)
+        cache = @method_entry_cache[name] ||= begin
+          hash = {} #: Hash[RBS::Definition::Method, Shape::Entry]
+          hash.compare_by_identity
+        end
+        cache[method] ||= begin
+          private_method = method.private?
+          overloads = method.defs.map do |type_def|
+            shared_method_overload(name, type_def)
+          end
+
+          indexed_method_entry(name, private_method, overloads)
+        end
+      end
+
+      def indexed_method_entry(name, private_method, overloads)
+        # Methods rebuilt for each definition convert to the same overloads when their type defs
+        # are shared, and share one entry through this index. The overloads are shared objects,
+        # so the identity of the first one discriminates almost all of the entries.
+        index = @method_entry_index[name] ||= {}
+        key = overloads[0]&.object_id || 0
+
+        case bucket = index[key]
+        when nil
+          index[key] = Interface::Shape::Entry.new(method_name: name, private_method: private_method, overloads: overloads)
+        when Array
+          bucket.find {|entry| same_overloads?(entry, private_method, overloads) } ||
+            Interface::Shape::Entry.new(method_name: name, private_method: private_method, overloads: overloads).tap {|entry| bucket << entry }
+        else
+          if same_overloads?(bucket, private_method, overloads)
+            bucket
+          else
+            Interface::Shape::Entry.new(method_name: name, private_method: private_method, overloads: overloads).tap do |entry|
+              index[key] = [bucket, entry]
+            end
+          end
+        end
+      end
+
+      def same_overloads?(entry, private_method, overloads)
+        return false unless entry.private_method? == private_method
+
+        entry_overloads = entry.overloads
+        return false unless entry_overloads.size == overloads.size
+
+        entry_overloads.each_with_index.all? {|overload, index| overload.equal?(overloads[index]) }
+      end
+
+      def shared_method_overload(name, type_def)
+        cache = @method_overload_cache[name] ||= begin
+          hash = {} #: Hash[RBS::Definition::Method::TypeDef, Shape::MethodOverload]
+          hash.compare_by_identity
+        end
+        cache[type_def] ||= indexed_method_overload(name, type_def)
+      end
+
+      def indexed_method_overload(name, type_def)
+        # Value-equal type defs may be different objects between definitions. They are indexed
+        # here by the identity of their type, which discriminates almost all of them, and the
+        # remaining components are compared in the bucket.
+        index = @method_overload_index[name] ||= {}
+        key = type_def.type.object_id
+
+        case bucket = index[key]
+        when nil
+          index[key] = build_method_overload(name, type_def, nil)
+        when Array
+          bucket.find {|overload| same_type_def?(overload, type_def) } ||
+            build_method_overload(name, type_def, nil).tap {|overload| bucket << overload }
+        else
+          if same_type_def?(bucket, type_def)
+            bucket
+          else
+            build_method_overload(name, type_def, nil).tap do |overload|
+              index[key] = [bucket, overload]
+            end
+          end
+        end
+      end
+
+      def same_type_def?(overload, type_def)
+        defn = overload.method_defs[0] or return false
+        defn.member.equal?(type_def.member) &&
+          defn.defined_in == type_def.defined_in &&
+          defn.implemented_in == type_def.implemented_in
+      end
+
+      def build_method_overload(name, type_def, kernel_class_type)
+        method_name = method_name_for(type_def, name)
+        method_type = factory.method_type(type_def.type)
+        method_type = replace_primitive_method(method_name, type_def, method_type)
+        if kernel_class_type
+          method_type = replace_kernel_class(method_name, type_def, method_type) { kernel_class_type }
+        end
+        method_type = add_implicitly_returns_nil(type_def.each_annotation, method_type)
+        Shape::MethodOverload.new(method_type, [type_def])
       end
 
       def union_shape(shape_type, shapes)
@@ -364,6 +517,10 @@ module Steep
               end
 
               method_overloads = {} #: Hash[Shape::MethodOverload, bool]
+              # Overloads which accept the same arguments are redundant: only the first one is ever selected.
+              seen_signatures = {} #: Hash[untyped, bool]
+              # Overloads that require an uninhabited (`bot`) argument can never be called.
+              uncallable_overload = nil #: Shape::MethodOverload?
 
               overloads1.each do |overload1|
                 overloads2.each do |overload2|
@@ -372,6 +529,20 @@ module Steep
                     method_overloads[overload] = true
                   else
                     if type = MethodType.union(overload1.method_type, overload2.method_type, subtyping)
+                      if requires_bot_argument?(type)
+                        uncallable_overload ||= Shape::MethodOverload.new(type, overload1.method_defs + overload2.method_defs)
+                        next
+                      end
+
+                      if type.type_params.empty?
+                        signature = [
+                          type.type.params&.map_type {|ty| ty.is_a?(AST::Types::Intersection) ? AST::Types::Intersection.new(types: ty.types.sort_by(&:to_s)) : ty },
+                          type.block
+                        ]
+                        next if seen_signatures.key?(signature)
+                        seen_signatures[signature] = true
+                      end
+
                       overload = Shape::MethodOverload.new(type, overload1.method_defs + overload2.method_defs)
                       method_overloads[overload] = true
                     end
@@ -379,7 +550,10 @@ module Steep
                 end
               end
 
-              break nil if method_overloads.empty?
+              if method_overloads.empty?
+                break nil unless uncallable_overload
+                next [uncallable_overload]
+              end
 
               method_overloads.keys
             end
@@ -387,6 +561,19 @@ module Steep
         end
 
         shape
+      end
+
+      def requires_bot_argument?(method_type)
+        params = method_type.type.params or return false
+        params.positional_params&.each do |param|
+          next unless param.is_a?(Interface::Function::Params::PositionalParams::Required)
+
+          type = param.type
+          return true if type.is_a?(AST::Types::Bot)
+          # Two different literals have nothing in common, e.g. `:a & :b`
+          return true if type.is_a?(AST::Types::Intersection) && type.types.count {|ty| ty.is_a?(AST::Types::Literal) } > 1
+        end
+        false
       end
 
       def intersection_shape(type, shapes)

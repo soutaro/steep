@@ -67,6 +67,7 @@ require "steep/interface/shape"
 require "steep/interface/builder"
 
 require "steep/subtyping/result"
+require "steep/subtyping/stats"
 require "steep/subtyping/check"
 require "steep/subtyping/cache"
 require "steep/subtyping/relation"
@@ -99,12 +100,9 @@ require "steep/type_inference/case_when"
 
 require "steep/locator.rb"
 
-require "steep/index/rbs_index"
-require "steep/index/signature_symbol_provider"
 require "steep/index/source_index"
 
 require "steep/services/content_change"
-require "steep/services/path_assignment"
 require "steep/services/signature_service"
 require "steep/services/type_check_service"
 require "steep/services/hover_provider/content"
@@ -118,7 +116,7 @@ require "steep/services/completion_provider/rbs"
 require "steep/services/signature_help_provider"
 require "steep/services/stats_calculator"
 require "steep/services/file_loader"
-require "steep/services/goto_service"
+require "steep/services/symbol_provider"
 
 require "steep/server/custom_methods"
 require "steep/server/work_done_progress"
@@ -127,11 +125,17 @@ require "steep/server/lsp_formatter"
 require "steep/server/change_buffer"
 require "steep/server/base_worker"
 require "steep/server/worker_process"
-require "steep/server/interaction_worker"
+require "steep/server/spawn_launcher"
+require "steep/server/fork_launcher"
+require "steep/server/worker_launcher"
+require "steep/server/interaction_provider"
 require "steep/server/type_check_worker"
 require "steep/server/target_group_files"
 require "steep/server/type_check_controller"
-require "steep/server/inline_source_change_detector"
+require "steep/server/type_check_database"
+require "steep/server/rbs_entry_builder"
+require "steep/server/goto_resolver"
+require "steep/server/signature_change_detector"
 require "steep/server/master"
 require "steep/server/command_socket"
 require "steep/daemon"
@@ -194,6 +198,8 @@ module Steep
 
     if output.is_a?(String)
       io = File.open(output, "a")
+      # The workers forked from the master would write the lines buffered before the fork again
+      io.sync = true
     else
       io = output
     end

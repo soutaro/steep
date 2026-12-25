@@ -4,7 +4,10 @@ module Steep
   module Server
     # Defines custom LSP methods
     module CustomMethods
-      # Notification with params of files and the contents, sent from master to workers
+      # Notification with the latest contents of files, sent from master to a worker
+      #
+      # The master sends the workers the RBS files and the inline RBS sources of the project, and every change of them,
+      # when the workers are not forked from its environments. See `Master#broadcast_contents`.
       #
       module FileLoad
         METHOD: String
@@ -12,16 +15,6 @@ module Steep
         type params = {
           content: Hash[String, ChangeBuffer::content]
         }
-
-        def self.notification: (params) -> untyped
-      end
-
-      # Notification with params of a file name and its contents, sent from master to workers
-      #
-      module FileReset
-        METHOD: String
-
-        type params = { uri: String, content: String }
 
         def self.notification: (params) -> untyped
       end
@@ -74,32 +67,55 @@ module Steep
         def self.notification: (params) -> untyped
       end
 
-      # Notification to start type checking, sent from the master to workers
+      # Request to type check or validate one file, sent from the master to a typecheck worker
       #
-      module TypeCheck__Start
+      # The master hands the files of a type check to the workers one by one, and each worker answers with the
+      # result of the file. `kind` tells what to do with the file: `code` type checks a Ruby file, `signature`
+      # validates an RBS file of the project, `library` validates an RBS file of a library, and `inline` type checks
+      # a Ruby file with inline RBS declarations and validates the declarations.
+      #
+      # `content` is the latest content of a Ruby file, with or without inline RBS declarations, which goes with every
+      # request of the file. The RBS files reach the workers by `$/steep/file/load`, or by being forked from the master.
+      #
+      module TypeCheck__File
         METHOD: String
 
-        type params = TypeCheckController::Request::json
+        type kind = "code" | "signature" | "library" | "inline"
 
-        def self.notification: (params) -> untyped
-      end
-
-      # Notification to report progress of type checking, sent from workers to master
-      #
-      module TypeCheck__Progress
-        METHOD: String
-
+        # `content` is the latest content of the file for the `code`, `signature`, and `inline` kinds, and `nil` for the
+        # `library` kind. The worker applies the content of a Ruby file to its environments before the type checking,
+        # and validates the content of an RBS file as it is, without updating its environments.
+        #
         type params = {
           guid: String,
-          path: String,
+          kind: kind,
           target: String,
-          diagnostics: Array[LSPDiagnostic::json]?
+          uri: String,
+          content: ChangeBuffer::content?
         }
 
-        def self.notification: (params) -> untyped
+        # The result of type checking Ruby code or validating RBS declarations in the file
+        #
+        # `diagnostics` is `nil` when the type checking is skipped, and `entries` is `nil` when no entries
+        # are available. The master keeps the ones of the last result in either case. `stats` counts the
+        # method calls of Ruby code for `$/steep/stats`, and is `nil` for RBS declarations or when the
+        # file is not type checked.
+        #
+        type file_result = { diagnostics: Array[LSPDiagnostic::json]?, entries: Array[TypeCheckDatabase::Entry::wire]?, stats: Services::StatsCalculator::calls? }
+
+        # `source` is the result of type checking Ruby code, and `signature` is the result of validating RBS declarations.
+        # A Ruby file with inline RBS declarations has both.
+        #
+        type result = { source: file_result?, signature: file_result? }
+
+        def self.request: (String id, params) -> untyped
+
+        def self.response: (String id, result) -> untyped
       end
 
       # Request to start stats of type checking, sent from client to master and master to workers
+      #
+      # Request for the stats of the method calls in the type checked files, answered by the master from its `TypeCheckDatabase`
       #
       module Stats
         METHOD: String
@@ -126,18 +142,6 @@ module Steep
         def self.response: (String id, result) -> untyped
       end
 
-      module Refork
-        METHOD: String
-
-        type params = { index: Integer , max_index: Integer }
-
-        def self.request: (String id, params) -> untyped
-
-        type result = { pid: Integer }
-
-        def self.response: (String id, result) -> untyped
-      end
-
       # Request to resolve the definition(s) of a name (class, module, type alias, constant, or method)
       #
       # Used by `steep query definition NAME`. The master broadcasts the request to every
@@ -153,12 +157,13 @@ module Steep
 
         type source = "rbs" | "ruby"
 
+        # `targetRange` is the range of the whole definition, like `class Foo ... end`, and `targetSelectionRange` is the
+        # range of the name in it, following `LocationLink` of LSP
+        #
         type location = {
           uri: String,
-          range: {
-            start: { line: Integer, character: Integer },
-            end: { line: Integer, character: Integer }
-          },
+          targetRange: TypeCheckDatabase::Location::lsp_range,
+          targetSelectionRange: TypeCheckDatabase::Location::lsp_range,
           source: source
         }
 
@@ -184,9 +189,8 @@ module Steep
         #
         type entry = { uri: String, diagnostics: Array[untyped]? }
 
-        # The same shape flows on both hops: each typecheck worker answers with the
-        # entries it holds (`diagnostics` never `nil`), and the master merges them,
-        # adding `diagnostics: nil` entries for requested files no worker has checked.
+        # The master answers from its `TypeCheckDatabase`, with `diagnostics: nil` entries for
+        # requested files it has no result of.
         #
         type result = Array[entry]
 

@@ -172,13 +172,13 @@ module Steep
       attr_reader :reader, :writer
       attr_reader :commandline_args
 
-      attr_reader :interaction_worker
-      attr_reader :typecheck_workers
+      attr_reader :launcher
+      attr_reader :worker_threads
+      attr_reader :worker_waiter
 
       attr_reader :job_queue, :write_queue
 
       attr_reader :current_type_check_request
-      attr_reader :refork_mutex
       attr_reader :controller
       attr_reader :result_controller
 
@@ -186,60 +186,73 @@ module Steep
       attr_accessor :typecheck_automatically
       attr_reader :start_type_checking_queue
 
+      attr_reader :type_check_database
+      attr_reader :goto_resolver
+
       # Type check requests waiting for the current type check to finish
       attr_reader :pending_typecheck_requests
 
       # Callbacks to be called when no type check is running anymore
       attr_reader :typecheck_quiescent_callbacks
+      attr_reader :environment_queue
+      attr_reader :pending_typecheck_jobs
+      attr_reader :typecheck_jobs_in_flight
+      attr_reader :exiting_workers
 
-      def initialize(project:, reader:, writer:, interaction_worker:, typecheck_workers:, queue: Queue.new, refork: false)
+      TYPECHECK_JOBS_PER_WORKER = 2
+
+      WORKSPACE_SYMBOL_KINDS = {
+        class: LSP::Constant::SymbolKind::CLASS,
+        module: LSP::Constant::SymbolKind::MODULE,
+        interface: LSP::Constant::SymbolKind::INTERFACE,
+        type_alias: LSP::Constant::SymbolKind::ENUM,
+        constant: LSP::Constant::SymbolKind::CONSTANT,
+        global: LSP::Constant::SymbolKind::VARIABLE,
+        method: LSP::Constant::SymbolKind::METHOD,
+        attribute: LSP::Constant::SymbolKind::PROPERTY
+      } #: Hash[TypeCheckDatabase::Entry::kind, LSP::Constant::SymbolKind::t]
+
+      def initialize(project:, reader:, writer:, launcher:, queue: Queue.new)
         @project = project
         @reader = reader
         @writer = writer
-        @interaction_worker = interaction_worker
-        @typecheck_workers = typecheck_workers
+        @launcher = launcher
+        @worker_threads = []
+        @worker_waiter = ThreadWaiter.new()
+        @running = false
         @current_type_check_request = nil
         @typecheck_automatically = true
         @commandline_args = []
         @job_queue = queue
         @write_queue = SizedQueue.new(100)
-        @refork_mutex = Mutex.new
-        @need_to_refork = refork
+        @environment_queue = Thread::Queue.new
+        @pending_typecheck_jobs = []
+        @typecheck_jobs_in_flight = {}
+        @latest_interaction_id = nil
+        @environment_generation = 0
+        @exiting_workers = Set[].compare_by_identity
+        @exited_wait_threads = Set[].compare_by_identity
+        @exited_wait_threads_mutex = Mutex.new
+        @shutting_down = false
         @typecheck_quiescent_callbacks = []
         @pending_typecheck_requests = []
         @project_file_mtimes = nil
         @command_socket_requests = {}
         @command_socket_mutex = Mutex.new
+        @loading_project_on_initialized = false
 
         @controller = TypeCheckController.new(project: project)
         @result_controller = ResultController.new()
         @start_type_checking_queue = DelayQueue.new(delay: 0.3)
+        @type_check_database = TypeCheckDatabase.new()
+        @goto_resolver = GotoResolver.new(database: @type_check_database)
       end
 
       def start
         Steep.logger.tagged "master" do
           tags = Steep.logger.current_tags.dup
-
-          # @type var worker_threads: Array[Thread]
-          worker_threads = []
-
-          if interaction_worker
-            worker_threads << Thread.new do
-              Steep.logger.push_tags(*tags, "from-worker@interaction")
-              interaction_worker.reader.read do |message|
-                job_queue << ReceiveMessageJob.new(source: interaction_worker, message: message)
-              end
-            end
-          end
-
-          typecheck_workers.each do |worker|
-            worker_threads << Thread.new do
-              Steep.logger.push_tags(*tags, "from-worker@#{worker.name}")
-              worker.reader.read do |message|
-                job_queue << ReceiveMessageJob.new(source: worker, message: message)
-              end
-            end
-          end
+          @logger_tags = tags
+          @running = true
 
           read_client_thread = Thread.new do
             reader.read do |message|
@@ -258,10 +271,21 @@ module Steep
                   Steep.logger.info { "Processing SendMessageJob: dest=client, method=#{job.message[:method] || "-"}, id=#{job.message[:id] || "-"}" }
                   write_message_to_client(job.message)
                 when WorkerProcess
-                  refork_mutex.synchronize do
-                    Steep.logger.info { "Processing SendMessageJob: dest=#{job.dest.name}, method=#{job.message[:method] || "-"}, id=#{job.message[:id] || "-"}" }
-                    job.dest << job.message
-                  end
+                  Steep.logger.info { "Processing SendMessageJob: dest=#{job.dest.name}, method=#{job.message[:method] || "-"}, id=#{job.message[:id] || "-"}" }
+                  job.dest << job.message
+                end
+              end
+            end
+          end
+
+          environment_thread = Thread.new do
+            Steep.logger.push_tags(*tags)
+            Steep.logger.tagged "environment" do
+              while job = environment_queue.deq
+                begin
+                  job.call()
+                rescue => exn
+                  Steep.log_error(exn)
                 end
               end
             end
@@ -303,16 +327,14 @@ module Steep
             end
           end
 
-          waiter = ThreadWaiter.new(each_worker.to_a) {|worker| worker.wait_thread }
-          # @type var th: Thread & WorkerProcess::_ProcessWaitThread
-          while th = _ = waiter.wait_one()
-            if each_worker.any? { |worker| worker.pid == th.pid }
-              break # The worker unexpectedly exited
-            end
+          # Returns when a worker process exits, or the main loop stops, but a retired worker is told to exit
+          worker_waiter << loop_thread
+          while thread = worker_waiter.wait_one()
+            break unless @exited_wait_threads_mutex.synchronize { @exited_wait_threads.include?(thread) }
           end
 
           unless job_queue.closed?
-            # Exit by error
+            # A worker process exited, or the main loop stopped, before the client sent `exit`
             each_worker do |worker|
               worker.kill(force: true)
             end
@@ -328,15 +350,121 @@ module Steep
           end
 
           loop_thread.join
+
+          environment_queue.close()
+          environment_thread.join
+
+          launcher.stop
         end
+      end
+
+      def typecheck_workers
+        launcher.typecheck_workers
+      end
+
+      def start_workers(progress = nil)
+        service = controller.type_check_service or raise "The project is not loaded yet"
+
+        case launcher
+        when SpawnLauncher
+          progress&.report(nil, "Starting workers...")
+          Steep.measure("Starting the workers...") do
+            launcher.start(service)
+          end
+          start_worker_threads()
+
+          # The workers receive every RBS file and inline RBS source of the project, and the environments follow them in
+          # the background
+          changes = controller.pop_file_changes
+          signature_files = signature_files_in(changes)
+          broadcast_contents(signature_files.map { |_, path| path })
+          environment_queue << -> { update_environments(service, changes, signature_files) }
+
+        when ForkLauncher
+          # The workers are forked from the environments with the files of the project. The main loop updates the
+          # environments itself, because the environment thread has no job yet, and nothing can run without the workers.
+          changes = controller.pop_file_changes
+          progress&.report(nil, "Updating type definitions with #{changes.size} files...")
+          Steep.measure("Updating the environments with #{changes.size} files") do
+            service.update(changes: changes)
+          end
+          progress&.report(nil, "Building type definitions...")
+          warm_definitions(service)
+
+          progress&.report(nil, "Starting workers...")
+          Steep.measure("Forking the workers...") do
+            launcher.start(service)
+          end
+          start_worker_threads()
+
+          signature_files = signature_files_in(changes)
+          environment_queue << -> { index_signatures(service, signature_files) }
+        end
+      end
+
+      def start_worker_threads
+        if @running
+          typecheck_workers.each do |worker|
+            start_worker_thread(worker)
+          end
+        end
+      end
+
+      def start_worker_thread(worker)
+        tags = @logger_tags || []
+
+        worker_threads << Thread.new do
+          Steep.logger.push_tags(*tags, "from-worker@#{worker.name}")
+          worker.reader.read do |message|
+            enqueue_worker_message(worker, message)
+          end
+
+          # The worker has exited
+          job_queue << -> { close_exited_worker(worker) }
+        rescue ClosedQueueError
+          # The server is exiting
+        end
+
+        worker_waiter << worker.wait_thread
+      end
+
+      def close_exited_worker(worker)
+        launcher = self.launcher
+
+        if launcher.is_a?(ForkLauncher) && exiting_workers.delete?(worker)
+          worker.reader.close
+          worker.writer.close
+          launcher.remove_retired_worker(worker)
+          typecheck_jobs_in_flight.delete(worker)
+        end
+      end
+
+      def enqueue_worker_message(worker, message)
+        job_queue << ReceiveMessageJob.new(source: worker, message: message)
+      rescue ClosedQueueError
+        # The server is exiting: the worker finished its last job after `exit`, and the message is left behind
       end
 
       def each_worker(&block)
         if block
-          yield interaction_worker if interaction_worker
           typecheck_workers.each(&block)
+
+          launcher = self.launcher
+          if launcher.is_a?(ForkLauncher)
+            launcher.retired_workers.each(&block)
+          end
         else
           enum_for :each_worker
+        end
+      end
+
+      def retiring_workers
+        launcher = self.launcher
+
+        if launcher.is_a?(ForkLauncher)
+          launcher.retired_workers.reject { exiting_workers.include?(_1) }
+        else
+          []
         end
       end
 
@@ -358,6 +486,51 @@ module Steep
         initialize_params.dig(:capabilities, :workspace, :didChangeWatchedFiles, :dynamicRegistration) || false
       end
 
+      def related_information_supported?
+        initialize_params or raise "`initialize` request is not receiged yet"
+        initialize_params.dig(:capabilities, :textDocument, :publishDiagnostics, :relatedInformation) ? true : false
+      end
+
+      def link_supported?(kind)
+        initialize_params or raise "`initialize` request is not receiged yet"
+
+        capability =
+          case kind
+          when :definition
+            :definition
+          when :implementation
+            :implementation
+          when :type_definition
+            :typeDefinition
+          end
+
+        initialize_params.dig(:capabilities, :textDocument, capability, :linkSupport) ? true : false
+      end
+
+      # Loads the project, starts the workers, and reports the steps as a work done progress
+      def load_project
+        progress = work_done_progress(SecureRandom.uuid)
+        progress.begin("Loading project", "Loading library signatures...", request_id: fresh_request_id)
+
+        Steep.measure("Load files from disk...") do
+          controller.load(command_line_args: commandline_args, progress: progress)
+        end
+
+        # Records the mtimes before the environment thread starts indexing, which slows down reading the file system
+        # on the main thread
+        reset_project_file_mtimes()
+
+        start_workers(progress)
+
+        index_library_signatures()
+
+        progress.end()
+
+        if file_system_watcher_supported?
+          setup_file_system_watcher()
+        end
+      end
+
       def process_message_from_client(message)
         Steep.logger.info "Processing message from client: method=#{message[:method]}, id=#{message[:id]}"
         id = message[:id]
@@ -366,85 +539,54 @@ module Steep
         when "initialize"
           assign_initialize_params(message[:params])
 
-          result_controller << group_request do |group|
-            each_worker do |worker|
-              group << send_request(method: "initialize", params: message[:params], worker: worker)
-            end
-
-            group.on_completion do
-              enqueue_write_job SendMessageJob.to_client(
-                message: {
-                  id: id,
-                  result: LSP::Interface::InitializeResult.new(
-                    capabilities: LSP::Interface::ServerCapabilities.new(
-                      text_document_sync: LSP::Interface::TextDocumentSyncOptions.new(
-                        change: LSP::Constant::TextDocumentSyncKind::INCREMENTAL,
-                        open_close: true
-                      ),
-                      hover_provider: {
-                        workDoneProgress: true,
-                        partialResults: true,
-                        partialResult: true
-                      },
-                      completion_provider: LSP::Interface::CompletionOptions.new(
-                        trigger_characters: [".", "@", ":"],
-                        work_done_progress: true
-                      ),
-                      signature_help_provider: {
-                        triggerCharacters: ["("]
-                      },
-                      workspace_symbol_provider: true,
-                      definition_provider: true,
-                      declaration_provider: false,
-                      implementation_provider: true,
-                      type_definition_provider: true
-                    ),
-                    server_info: {
-                      name: "steep",
-                      version: VERSION
-                    }
-                  )
+          enqueue_write_job SendMessageJob.to_client(
+            message: {
+              id: id,
+              result: LSP::Interface::InitializeResult.new(
+                capabilities: LSP::Interface::ServerCapabilities.new(
+                  text_document_sync: LSP::Interface::TextDocumentSyncOptions.new(
+                    change: LSP::Constant::TextDocumentSyncKind::INCREMENTAL,
+                    open_close: true
+                  ),
+                  hover_provider: {
+                    workDoneProgress: true,
+                    partialResults: true,
+                    partialResult: true
+                  },
+                  completion_provider: LSP::Interface::CompletionOptions.new(
+                    trigger_characters: [".", "@", ":"],
+                    work_done_progress: true
+                  ),
+                  signature_help_provider: {
+                    triggerCharacters: ["("]
+                  },
+                  workspace_symbol_provider: true,
+                  definition_provider: true,
+                  declaration_provider: false,
+                  implementation_provider: true,
+                  type_definition_provider: true
+                ),
+                server_info: {
+                  name: "steep",
+                  version: VERSION
                 }
               )
+            }
+          )
 
-              progress = work_done_progress(SecureRandom.uuid)
-              if typecheck_automatically
-                progress.begin("Type checking", "loading projects...", request_id: fresh_request_id)
-              end
+          # The clients may not accept the work done progress until they send `initialized`, like VS Code, which handles
+          # `window/workDoneProgress/create` only after it. The project is loaded on `initialized` then, so that the
+          # clients show the progress, and on `initialize` for the other clients, like the CLI, which doesn't send it.
+          if work_done_progress_supported?
+            @loading_project_on_initialized = true
+          else
+            load_project()
+          end
 
-              Steep.measure("Load files from disk...") do
-                controller.load(command_line_args: commandline_args) do |input|
-                  input.transform_values! do |content|
-                    content.is_a?(String) or raise
-                    if content.valid_encoding?
-                      content
-                    else
-                      base64_encoded = [content].pack("m")
-                      { text: base64_encoded, binary: true }
-                    end
-                  end
-                  broadcast_notification(CustomMethods::FileLoad.notification({ content: input }))
-                end
-              end
-
-              if typecheck_automatically
-                progress.end()
-              end
-
-              reset_project_file_mtimes()
-
-              if file_system_watcher_supported?
-                setup_file_system_watcher()
-              end
-
-              # controller.changed_paths.clear()
-
-              # if typecheck_automatically
-              #   if request = controller.make_request(guid: progress.guid, include_unchanged: true, progress: progress)
-              #     start_type_check(request: request, last_request: nil)
-              #   end
-              # end
-            end
+        when "initialized"
+          if @loading_project_on_initialized
+            @loading_project_on_initialized = false
+            load_project()
           end
 
         when "workspace/didChangeWatchedFiles"
@@ -471,14 +613,12 @@ module Steep
 
               case
               when controller.code_path?(path)
-                controller.add_dirty_code_path(path)
+                controller.add_dirty_code_path(path, content)
               when controller.signature_path?(path)
-                controller.add_dirty_signature_path(path)
+                controller.add_dirty_signature_path(path, content)
               when controller.inline_path?(path)
                 controller.add_dirty_inline_path(path, content)
               end
-
-              broadcast_notification(CustomMethods::FileReset.notification({ uri: uri, content: content }))
             end
           end
 
@@ -506,20 +646,19 @@ module Steep
 
         when "textDocument/didChange"
           if path = pathname(message[:params][:textDocument][:uri])
-            broadcast_notification(message)
-
             Steep.logger.debug { path.to_s }
+
+            changes = Services::ContentChange.from_lsp(message[:params][:contentChanges])
 
             case
             when controller.code_path?(path)
               Steep.logger.debug { "code_path?" }
-              controller.add_dirty_code_path(path)
+              controller.add_dirty_code_path(path, changes)
             when controller.signature_path?(path)
               Steep.logger.debug { "signature_path?" }
-              controller.add_dirty_signature_path(path)
+              controller.add_dirty_signature_path(path, changes)
             when controller.inline_path?(path)
               Steep.logger.debug { "inline_path?" }
-              changes = Services::ContentChange.from_lsp(message[:params][:contentChanges])
               controller.add_dirty_inline_path(path, changes)
             end
 
@@ -549,13 +688,8 @@ module Steep
 
           if path = pathname(uri)
             if target = project.group_for_path(path)
-              if controller.inline_path?(path)
-                controller.open_inline_path(path, text)
-              else
-                controller.open_path(path)
-              end
-
-              # broadcast_notification(CustomMethods::FileReset.notification({ uri: uri, content: text }))
+              controller.open_path(path)
+              controller.push_file_change(path, text) if text
 
               start_type_checking_queue.execute do
                 guid = SecureRandom.uuid
@@ -570,113 +704,77 @@ module Steep
           end
 
         when "textDocument/hover", "textDocument/completion", "textDocument/signatureHelp"
-          if interaction_worker
-            if path = pathname(message[:params][:textDocument][:uri])
-              result_controller << send_request(method: message[:method], params: message[:params], worker: interaction_worker) do |handler|
-                handler.on_completion do |response|
-                  enqueue_write_job SendMessageJob.to_client(
-                    message: {
-                      id: message[:id],
-                      result: response[:result]
-                    }
-                  )
-                end
-              end
+          interaction =
+            case message[:method]
+            when "textDocument/hover"
+              -> (provider, path, line, column) { provider.hover(path: path, line: line, column: column) }
+            when "textDocument/completion"
+              trigger = message[:params].dig(:context, :triggerCharacter) #: String?
+              -> (provider, path, line, column) { provider.completion(path: path, line: line, column: column, trigger: trigger) }
             else
-              enqueue_write_job SendMessageJob.to_client(
-                message: {
-                  id: message[:id],
-                  result: nil
-                }
-              )
-            end
+              -> (provider, path, line, column) { provider.signature_help(path: path, line: line, column: column) }
+            end #: ^(InteractionProvider, Pathname, Integer, Integer) -> interaction_result?
+
+          run_interaction(message, interaction) do |result|
+            respond_to_interaction(message, result)
           end
 
         when "workspace/symbol"
-          result_controller << group_request do |group|
-            typecheck_workers.each do |worker|
-              group << send_request(method: "workspace/symbol", params: message[:params], worker: worker)
-            end
-
-            group.on_completion do |handlers|
-              result = handlers.flat_map(&:result)
-              result.uniq!
-              enqueue_write_job SendMessageJob.to_client(message: { id: message[:id], result: result })
-            end
-          end
+          query = message[:params][:query] #: String
+          enqueue_write_job SendMessageJob.to_client(message: { id: id, result: workspace_symbol_result(query) })
 
         when CustomMethods::Stats::METHOD
-          result_controller << group_request do |group|
-            typecheck_workers.each do |worker|
-              group << send_request(method: CustomMethods::Stats::METHOD, params: nil, worker: worker)
-            end
-
-            group.on_completion do |handlers|
-              stats = handlers.flat_map(&:result) #: Server::CustomMethods::Stats::result
-              enqueue_write_job SendMessageJob.to_client(
-                message: CustomMethods::Stats.response(message[:id], stats)
-              )
-            end
-          end
+          enqueue_write_job SendMessageJob.to_client(
+            message: CustomMethods::Stats.response(message[:id], stats_result())
+          )
 
         when "textDocument/definition", "textDocument/implementation", "textDocument/typeDefinition"
-          if path = pathname(message[:params][:textDocument][:uri])
-            result_controller << group_request do |group|
-              typecheck_workers.each do |worker|
-                group << send_request(method: message[:method], params: message[:params], worker: worker)
-              end
+          kind =
+            case message[:method]
+            when "textDocument/definition"
+              :definition
+            when "textDocument/implementation"
+              :implementation
+            else
+              :type_definition
+            end #: GotoResolver::kind
 
-              group.on_completion do |handlers|
-                links = handlers.flat_map(&:result)
-                links.uniq!
-                enqueue_write_job SendMessageJob.to_client(
-                  message: {
-                    id: message[:id],
-                    result: links
-                  }
-                )
-              end
+          path = pathname(message[:params][:textDocument][:uri])
+          from =
+            if path && (controller.files.signature_paths.registered_path?(path) || controller.files.library_path?(path))
+              :rbs
+            else
+              :ruby
+            end #: GotoResolver::from
+
+          interaction = -> (provider, path, line, column) { provider.source_symbol(path: path, line: line, column: column) } #: ^(InteractionProvider, Pathname, Integer, Integer) -> InteractionProvider::SourceSymbol::result
+
+          run_interaction(message, interaction) do |result|
+            # The symbols are looked up in the database, on the main loop
+            job_queue << -> do
+              links =
+                if result
+                  goto_resolver.goto(kind: kind, from: from, result: result)
+                else
+                  [] #: Array[GotoResolver::location_link]
+                end
+
+              locations =
+                if link_supported?(kind)
+                  links
+                else
+                  links.map { |link| { uri: link[:targetUri], range: link[:targetSelectionRange] } }
+                end
+
+              enqueue_write_job SendMessageJob.to_client(message: { id: message[:id], result: locations })
             end
-          else
-            enqueue_write_job SendMessageJob.to_client(
-              message: {
-                id: message[:id],
-                result: [] #: Array[untyped]
-              }
-            )
           end
 
         when CustomMethods::Query__Definition::METHOD
           params = message[:params] #: CustomMethods::Query__Definition::params
-          result_controller << group_request do |group|
-            typecheck_workers.each do |worker|
-              group << send_request(method: CustomMethods::Query__Definition::METHOD, params: params, worker: worker)
-            end
-
-            group.on_completion do |handlers|
-              kind = "unknown" #: CustomMethods::Query__Definition::kind
-              locations = [] #: Array[CustomMethods::Query__Definition::location]
-
-              handlers.each do |handler|
-                result = handler.result #: CustomMethods::Query__Definition::result
-                next unless result
-
-                if kind == "unknown"
-                  kind = result[:kind]
-                end
-                locations.concat(result[:locations])
-              end
-
-              locations.uniq!
-
-              enqueue_write_job SendMessageJob.to_client(
-                message: CustomMethods::Query__Definition.response(
-                  message[:id],
-                  { name: params[:name], kind: kind, locations: locations }
-                )
-              )
-            end
-          end
+          enqueue_write_job SendMessageJob.to_client(
+            message: CustomMethods::Query__Definition.response(message[:id], goto_resolver.query_definition(params[:name]))
+          )
 
         when CustomMethods::TypeCheck::METHOD
           id = message[:id]
@@ -754,17 +852,11 @@ module Steep
           ))
 
         when "shutdown"
+          @shutting_down = true
           start_type_checking_queue.cancel
 
-          result_controller << group_request do |group|
-            each_worker do |worker|
-              group << send_request(method: "shutdown", worker: worker)
-            end
-
-            group.on_completion do
-              enqueue_write_job SendMessageJob.to_client(message: { id: message[:id], result: nil })
-            end
-          end
+          # The workers stop at `exit`
+          enqueue_write_job SendMessageJob.to_client(message: { id: message[:id], result: nil })
 
         when "exit"
           broadcast_notification(message)
@@ -782,20 +874,8 @@ module Steep
               Steep.logger.debug { "result = #{message[:result].inspect}" }
             end
           when message.key?(:method) && !message.key?(:id)
-            case message[:method]
-            when CustomMethods::TypeCheck__Progress::METHOD
-              params = message[:params] #: CustomMethods::TypeCheck__Progress::params
-              target = project.targets.find {|target| target.name.to_s == params[:target] } or raise
-              on_type_check_update(
-                guid: params[:guid],
-                path: Pathname(params[:path]),
-                target: target,
-                diagnostics: params[:diagnostics]
-              )
-            else
-              # Forward other notifications
-              enqueue_write_job SendMessageJob.to_client(message: message)
-            end
+            # Forward notifications from the workers to the client
+            enqueue_write_job SendMessageJob.to_client(message: message)
           end
         end
       end
@@ -839,6 +919,8 @@ module Steep
             return
           end
 
+          update_environment()
+
           if last_request
             finish_type_check(last_request)
           end
@@ -851,6 +933,7 @@ module Steep
               else
                 controller.make_request(guid: progress.guid, progress: progress)
               end
+
             return unless request
 
             request.needs_response = needs_response ? true : false
@@ -875,6 +958,7 @@ module Steep
           if request.each_unchecked_target_path.to_a.empty?
             finish_type_check(request)
             @current_type_check_request = nil
+            dispatch_typecheck_jobs()
             return
           end
 
@@ -887,25 +971,156 @@ module Steep
             request.work_done_progress.begin("Type checking", request_id: fresh_request_id)
           end
 
-          Steep.logger.info "Sending $/typecheck/start notifications"
-          typecheck_workers.each do |worker|
-            assignment = Services::PathAssignment.new(
-              max_index: typecheck_workers.size,
-              index: worker.index || raise
-            )
+          Steep.logger.info "Dispatching the type check jobs"
 
-            enqueue_write_job SendMessageJob.to_worker(
-              worker,
-              message: CustomMethods::TypeCheck__Start.notification(request.as_json(assignment: assignment))
-            )
+          @pending_typecheck_jobs = request.jobs
+          dispatch_typecheck_jobs()
+        end
+      end
+
+      def dispatch_typecheck_jobs
+        return if @shutting_down
+        request = current_type_check_request or return
+
+        loop do
+          workers = typecheck_workers.select {|worker| typecheck_jobs_in_flight.fetch(worker, 0) < TYPECHECK_JOBS_PER_WORKER }
+          break if workers.empty?
+
+          workers.each do |worker|
+            job = pending_typecheck_jobs.shift or return
+            send_typecheck_job(worker, request, job)
           end
         end
       end
 
-      def on_type_check_update(guid:, path:, target:, diagnostics:)
+      def index_library_signatures
+        service = controller.type_check_service or return
+
+        library_files = [] #: Array[[Symbol, Pathname]]
+        project.targets.each do |target|
+          controller.files.each_library_path(target) do |path|
+            library_files << [target.name, path]
+          end
+        end
+
+        environment_queue << -> { index_signatures(service, library_files) }
+      end
+
+      def index_signatures(service, target_files)
+        return if target_files.empty?
+
+        updates = [] #: Array[[Symbol, Pathname, Array[TypeCheckDatabase::Entry]]]
+
+        target_files.group_by { |target_name, _| target_name }.each do |target_name, files|
+          signature_service = service.signature_services.fetch(target_name)
+
+          # The index of the last loaded signatures would have stale locations
+          next unless signature_service.status.is_a?(Services::SignatureService::LoadedStatus)
+
+          # The buffer of a library file is named by its absolute path, and the one of a project file by its relative path
+          buffer_paths = files.to_h do |_, path|
+            [signature_service.env_rbs_paths.include?(path) ? path : project.relative_path(path), path]
+          end #: Hash[Pathname, Pathname]
+
+          Steep.measure("Indexing #{files.size} files of #{target_name}") do
+            entries = TypeCheckDatabase.rbs_entries_by_path(signature_service.latest_env, paths: Set.new(buffer_paths.each_key))
+            buffer_paths.each do |buffer_path, path|
+              updates << [target_name, path, entries.fetch(buffer_path, [])]
+            end
+          end
+        end
+
+        job_queue << -> do
+          updates.each do |target_name, path, entries|
+            type_check_database.update_rbs(path: path, target: target_name, entries: entries)
+          end
+        end
+      rescue ClosedQueueError
+        # The main loop has stopped
+      end
+
+      def send_typecheck_job(worker, request, job)
+        kind, target_name, path = job
+        target = project.targets.find {|target| target.name == target_name } or raise "Unknown target: #{target_name}"
+
+        kind_string =
+          case kind
+          when :code
+            "code"
+          when :signature
+            "signature"
+          when :library
+            "library"
+          when :inline
+            "inline"
+          end #: CustomMethods::TypeCheck__File::kind
+
+        # The RBS files go with their jobs too: a worker validates the content it receives, which may be newer than the
+        # file in its environments, in its text. A library has no content, and the worker validates the file in its
+        # environments.
+        content =
+          unless kind == :library
+            if file = controller.file_contents.fetch(project.relative_path(path), nil)
+              wire_content(file.text)
+            end
+          end
+
+        params = {
+          guid: request.guid,
+          kind: kind_string,
+          target: target_name.to_s,
+          uri: PathHelper.to_uri(path).to_s,
+          content: content
+        } #: CustomMethods::TypeCheck__File::params
+
+        typecheck_jobs_in_flight[worker] = typecheck_jobs_in_flight.fetch(worker, 0) + 1
+
+        result_controller << send_request(method: CustomMethods::TypeCheck__File::METHOD, params: params, worker: worker) do |handler|
+          handler.on_completion do |response|
+            typecheck_jobs_in_flight[worker] = typecheck_jobs_in_flight.fetch(worker, 0) - 1
+
+            result = response[:result] #: CustomMethods::TypeCheck__File::result?
+            on_type_check_update(
+              guid: request.guid,
+              path: path,
+              target: target,
+              source: result&.[](:source),
+              signature: result&.[](:signature)
+            )
+
+            release_retired_workers()
+            dispatch_typecheck_jobs()
+          end
+        end
+      end
+
+      def on_type_check_update(guid:, path:, target:, source: nil, signature: nil)
         if current = current_type_check_request()
           if current.guid == guid
             current.checked(path, target)
+
+            if source
+              type_check_database.update_source(
+                path: path,
+                target: target.name,
+                diagnostics: source[:diagnostics],
+                entries: source[:entries]&.map { TypeCheckDatabase::Entry.from_wire(_1) },
+                stats: source[:stats]
+              )
+            end
+
+            if signature
+              type_check_database.update_signature(path: path, target: target.name, diagnostics: signature[:diagnostics])
+            end
+
+            source_diagnostics = source && source[:diagnostics]
+            signature_diagnostics = signature && signature[:diagnostics]
+            diagnostics =
+              if source_diagnostics && signature_diagnostics
+                source_diagnostics + signature_diagnostics
+              else
+                source_diagnostics || signature_diagnostics
+              end
 
             Steep.logger.info { "Request updated: checked=#{path}, unchecked=#{current.each_unchecked_code_target_path.size}, diagnostics=#{diagnostics&.size}" }
 
@@ -917,89 +1132,8 @@ module Steep
             if current.finished?
               finish_type_check(current)
               @current_type_check_request = nil
-              refork_workers
               start_pending_typecheck()
             end
-          end
-        end
-      end
-
-      def refork_workers
-        return unless @need_to_refork
-        @need_to_refork = false
-
-        Thread.new do
-          Thread.current.abort_on_exception = true
-
-          primary, *others = typecheck_workers
-          primary or raise
-          others.each do |worker|
-            worker.index or raise
-
-            refork_mutex.synchronize do
-              refork_finished = Thread::Queue.new
-              stdin_in, stdin_out = IO.pipe
-              stdout_in, stdout_out = IO.pipe
-
-              result_controller << send_refork_request(params: { index: worker.index, max_index: typecheck_workers.size }, worker: primary) do |handler|
-                handler.on_completion do |response|
-                  writer = LanguageServer::Protocol::Transport::Io::Writer.new(stdin_out)
-                  reader = LanguageServer::Protocol::Transport::Io::Reader.new(stdout_in)
-
-                  pid = response[:result][:pid]
-                  # It does not need to wait worker process
-                  # because the primary worker monitors it instead.
-                  #
-                  # @type var wait_thread: Thread & WorkerProcess::_ProcessWaitThread
-                  wait_thread = _ = Thread.new { sleep }
-                  wait_thread.define_singleton_method(:pid) { pid }
-
-                  new_worker = WorkerProcess.new(reader:, writer:, stderr: nil, wait_thread:, name: "#{worker.name}-2", index: worker.index)
-                  old_worker = typecheck_workers[worker.index] or raise
-
-                  typecheck_workers[(new_worker.index or raise)] = new_worker
-
-                  original_old_worker = old_worker.dup
-                  old_worker.redirect_to new_worker
-
-                  refork_finished << true
-
-                  result_controller << send_request(method: 'shutdown', worker: original_old_worker) do |handler|
-                    handler.on_completion do
-                      send_request(method: 'exit', worker: original_old_worker)
-                    end
-                  end
-
-                  Thread.new do
-                    tags = Steep.logger.current_tags.dup
-                    Steep.logger.push_tags(*tags, "from-worker@#{new_worker.name}")
-                    new_worker.reader.read do |message|
-                      job_queue << ReceiveMessageJob.new(source: new_worker, message: message)
-                    end
-                  end
-                end
-              end
-
-              # The primary worker starts forking when it receives the IOs.
-              primary.io_socket or raise
-              primary.io_socket.send_io(stdin_in)
-              primary.io_socket.send_io(stdout_out)
-              stdin_in.close
-              stdout_out.close
-
-              refork_finished.pop
-            end
-          end
-
-          # The reforked workers started from a copy of the primary's state, which has the
-          # results of the primary's assigned paths only, and the results the replaced workers
-          # had computed are gone with them. Type check everything again so that queries
-          # reading the stored results, like `$/steep/query/diagnostics`, see all files.
-          job_queue << -> do
-            guid = SecureRandom.uuid
-            request = controller.make_all_request(guid: guid, progress: work_done_progress(guid))
-            request.needs_response = false
-            start_type_check(request: request, last_request: current_type_check_request, report_progress_threshold: 0)
           end
         end
       end
@@ -1007,6 +1141,8 @@ module Steep
       def broadcast_notification(message)
         Steep.logger.info "Broadcasting notification #{message[:method]}"
         each_worker do |worker|
+          # The workers told to exit read nothing more
+          next if exiting_workers.include?(worker)
           enqueue_write_job SendMessageJob.new(dest: worker, message: message)
         end
       end
@@ -1031,28 +1167,14 @@ module Steep
         end
       end
 
-      def send_refork_request(id: fresh_request_id(), params:, worker:, &block)
-        method = CustomMethods::Refork::METHOD
-        Steep.logger.info "Sending request #{method}(#{id}) to #{worker.name}"
-
-        # @type var message: lsp_request
-        message = { method: method, id: id, params: params }
-        ResultHandler.new(request: message).tap do |handler|
-          yield handler if block
-
-          job = SendMessageJob.to_worker(worker, message: message)
-          case job.dest
-          when WorkerProcess
-            job.dest << job.message
-          else
-            raise "Unexpected destination: #{job.dest}"
-          end
-        end
-      end
-
       def group_request()
         GroupHandler.new().tap do |group|
           yield group
+
+          if group.handlers.empty?
+            # No response completes an empty group
+            group.completion_handler&.call([])
+          end
         end
       end
 
@@ -1060,6 +1182,7 @@ module Steep
         each_worker do |worker|
           worker.kill
         end
+        launcher.stop
       end
 
       def enqueue_write_job(job)
@@ -1133,43 +1256,330 @@ module Steep
       # `paths` is an array of absolute path strings to filter the result, or `nil` to return everything.
       #
       def collect_query_diagnostics(id, paths)
-        uris = paths&.map {|path| PathHelper.to_uri(Pathname(path)).to_s }
-
-        result_controller << group_request do |group|
-          typecheck_workers.each do |worker|
-            group << send_request(method: CustomMethods::Query__Diagnostics::METHOD, params: nil, worker: worker)
-          end
-
-          group.on_completion do |handlers|
-            diagnostics = {} #: Hash[String, Array[untyped]]
-
-            handlers.each do |handler|
-              result = handler.result or next
-              result.each do |entry|
-                array = diagnostics[entry[:uri]] ||= []
-                array.concat(entry[:diagnostics] || [])
-                array.uniq!
-              end
+        entries =
+          if paths
+            # Files the server has not type checked yet are reported with `diagnostics: nil`
+            paths.map do |path|
+              path = Pathname(path)
+              diagnostics = type_check_database.checked?(path) ? type_check_database.diagnostics(path) : nil
+              { uri: PathHelper.to_uri(path).to_s, diagnostics: diagnostics }
             end
+          else
+            type_check_database.paths.map do |path|
+              { uri: PathHelper.to_uri(path).to_s, diagnostics: type_check_database.diagnostics(path) }
+            end
+          end #: CustomMethods::Query__Diagnostics::result
 
-            # @type var result: CustomMethods::Query__Diagnostics::result
-            result =
-              if uris
-                # Files the server has not type checked yet are reported with `diagnostics: nil`
-                uris.sort.map do |uri|
-                  { uri: uri, diagnostics: diagnostics[uri] }
-                end
-              else
-                diagnostics.keys.sort.map do |uri|
-                  { uri: uri, diagnostics: diagnostics.fetch(uri) }
-                end
-              end
+        entries.sort_by! { _1[:uri] }
 
-            enqueue_write_job SendMessageJob.to_client(
-              message: CustomMethods::Query__Diagnostics.response(id, result)
-            )
+        enqueue_write_job SendMessageJob.to_client(
+          message: CustomMethods::Query__Diagnostics.response(id, entries)
+        )
+      end
+
+      def update_environment
+        changes = controller.pop_file_changes
+        return if changes.empty?
+        service = controller.type_check_service or return
+
+        signature_files = signature_files_in(changes)
+        updated_paths = controller.pop_declaration_changes()
+        generation = nil #: Integer?
+        progress = nil #: WorkDoneProgress?
+
+        # The workers keep their environments while the declarations stay the same: an RBS file changed in its text only
+        # goes to a worker with its validation job, which validates the content without updating the environments
+        unless updated_paths.empty?
+          # Updating the environments with changed declarations takes a while in large projects
+          progress = work_done_progress(SecureRandom.uuid)
+          progress.begin("Updating type definitions", "Updating type definitions with #{changes.size} files...", request_id: fresh_request_id)
+
+          case launcher
+          when SpawnLauncher
+            # The workers update their environments with the files by themselves
+            broadcast_contents(signature_files.map { |_, path| path })
+          when ForkLauncher
+            # The next generation is forked from the environments updated with the declarations
+            generation = (@environment_generation += 1)
+            launcher.retire_workers()
+            release_retired_workers()
           end
         end
+
+        environment_queue << -> do
+          begin
+            update_environments(service, changes, signature_files)
+
+            if generation && generation == @environment_generation
+              progress&.report(nil, "Building type definitions...")
+              warm_definitions(service)
+            end
+          ensure
+            # Forks the generation of the latest update only, while the environments are not being updated. The workers
+            # are forked even if the update fails, with the environments as they are.
+            if generation && generation == @environment_generation
+              progress&.report(nil, "Starting workers...")
+              forked = Thread::Queue.new
+
+              job_queue << -> do
+                fork_workers(service, generation)
+              ensure
+                forked << true
+              end
+
+              forked.pop
+            end
+
+            progress&.end()
+          end
+        rescue ClosedQueueError
+          # The main loop has stopped
+        end
+      end
+
+      def update_environments(service, changes, signature_files)
+        resolved_paths = Steep.measure("Updating the environments with #{changes.size} files") do
+          service.update(changes: changes)
+        end
+        index_signatures(service, signature_files | resolved_signature_files(resolved_paths))
+      end
+
+      def resolved_signature_files(resolved_paths)
+        resolved_paths.flat_map do |target_name, paths|
+          paths.filter_map do |path|
+            path = project.absolute_path(path)
+            target = project.target_for_signature_path(path) || project.target_for_inline_source_path(path)
+            [target_name, path] if target.nil? || target.name == target_name
+          end
+        end
+      end
+
+      def signature_files_in(changes)
+        changes.each_key.filter_map do |relative_path|
+          path = project.absolute_path(relative_path)
+          if target = controller.files.signature_paths.target(path) || controller.files.inline_paths.target(path)
+            [target.name, path]
+          end
+        end
+      end
+
+      def fork_workers(service, generation)
+        launcher = self.launcher
+        return unless launcher.is_a?(ForkLauncher)
+
+        # No workers are forked after `shutdown`, and a newer update forks the workers again
+        return if @shutting_down || job_queue.closed?
+        return unless generation == @environment_generation
+
+        Steep.measure("Forking the workers...") do
+          launcher.start(service)
+        end
+        start_worker_threads()
+
+        dispatch_typecheck_jobs()
+      end
+
+      def warm_definitions(service)
+        Steep.measure("Building the definitions of the project") do
+          project.targets.each do |target|
+            signature_service = service.signature_services.fetch(target.name)
+            subtyping = signature_service.current_subtyping or next
+            builder = subtyping.factory.definition_builder
+            env = builder.env
+
+            signature_service.type_names(paths: Set.new(signature_service.files.each_key), env: env).each do |name|
+              case
+              when env.class_decls.key?(name)
+                builder.build_instance(name)
+                builder.build_singleton(name)
+              when env.interface_decls.key?(name)
+                builder.build_interface(name)
+              end
+            rescue RBS::BaseError
+              # The validation reports the error
+            end
+          end
+        end
+      end
+
+      def release_retired_workers
+        # The workers stop at `exit` after `shutdown`
+        return if @shutting_down
+
+        retiring_workers.each do |worker|
+          next if typecheck_jobs_in_flight.fetch(worker, 0) > 0
+
+          exiting_workers << worker
+          @exited_wait_threads_mutex.synchronize { @exited_wait_threads << worker.wait_thread }
+          send_notification({ method: "exit" }, worker: worker)
+        end
+      end
+
+      def wire_content(text)
+        if text.valid_encoding?
+          text
+        else
+          { text: [text].pack("m"), binary: true }
+        end
+      end
+
+      def broadcast_contents(paths)
+        content = {} #: Hash[String, ChangeBuffer::content]
+
+        paths.each do |path|
+          relative_path = project.relative_path(path)
+          if file = controller.file_contents.fetch(relative_path, nil)
+            content[relative_path.to_s] = wire_content(file.text)
+          end
+        end
+
+        return if content.empty?
+
+        Steep.logger.info { "Sending the contents of #{content.size} files to the workers" }
+        typecheck_workers.each do |worker|
+          enqueue_write_job SendMessageJob.to_worker(worker, message: CustomMethods::FileLoad.notification({ content: content }))
+        end
+      end
+
+      def run_interaction(message, interaction, &block)
+        service = controller.type_check_service
+        path = pathname(message[:params][:textDocument][:uri])
+        position = message[:params][:position] #: InteractionProvider::position?
+
+        if path.nil? || position.nil? || service.nil?
+          block[nil]
+          return
+        end
+
+        line = position[:line] + 1
+        column = position[:character]
+
+        # The interaction sees the changes received so far, which the environment thread applies first
+        update_environment()
+
+        id = message[:id]
+        @latest_interaction_id = id
+        provider = InteractionProvider.new(service: service)
+
+        environment_queue << -> do
+          result =
+            if id == @latest_interaction_id
+              begin
+                interaction[provider, path, line, column]
+              rescue => exn
+                Steep.log_error(exn, message: "Failed to answer the interaction request: #{exn.inspect}")
+                nil
+              end
+            else
+              Steep.logger.info { "Skipping the interaction request: a newer one is waiting" }
+              nil
+            end
+
+          block[result]
+        rescue ClosedQueueError
+          # The main loop has stopped
+        end
+      end
+
+      def respond_to_interaction(message, result)
+        id = message[:id]
+        service = controller.type_check_service
+
+        # Renders on the environment thread, with the environments the interaction ran with
+        lsp_result =
+          if result && service
+            begin
+              case message[:method]
+              when "textDocument/hover"
+                hover = result #: InteractionProvider::Hover::result
+                LSPFormatter.hover(hover, service: service)
+              when "textDocument/completion"
+                completion = result #: InteractionProvider::Completion::result
+                LSPFormatter.completion_list(completion, service: service)
+              when "textDocument/signatureHelp"
+                signature_help = result #: InteractionProvider::SignatureHelp::result
+                if signature_help[:syntax_error]
+                  # The file cannot be parsed while the user types: keep the signature help the client is showing, if any
+                  message[:params].dig(:context, :activeSignatureHelp)
+                elsif help = signature_help[:signature_help]
+                  LSPFormatter.signature_help(help, service: service)
+                end
+              end
+            rescue => exn
+              Steep.log_error(exn, message: "Failed to format the result of #{message[:method]}: #{exn.inspect}")
+              nil
+            end
+          end
+
+        enqueue_write_job SendMessageJob.to_client(message: { id: id, result: lsp_result })
+      end
+
+      def workspace_symbol_result(query)
+        Steep.measure "Generating workspace symbol list for query=`#{query}`" do
+          uris = {} #: Hash[Pathname, String]
+
+          names = type_check_database.matching_names(query)
+
+          symbols = type_check_database.rbs_definitions(names).map do |definition|
+            name, container_name = workspace_symbol_name(definition.name, definition.kind)
+            location = definition.location
+
+            LSP::Interface::SymbolInformation.new(
+              name: name,
+              kind: WORKSPACE_SYMBOL_KINDS.fetch(definition.kind),
+              location: {
+                uri: uris[location.path] ||= PathHelper.to_uri(location.path).to_s,
+                range: location.lsp_range
+              },
+              container_name: container_name
+            )
+          end
+
+          symbols.sort_by!(&:name)
+        end
+      end
+
+      def workspace_symbol_name(name, kind)
+        case kind
+        when :method, :attribute
+          # `::Foo::Bar#baz` is `#baz` in `Foo::Bar`, and `::Foo::Bar.baz` is `.baz` in `Foo::Bar`
+          index = name.index(/[#.]/) or raise "Unexpected method name: #{name}"
+          [name[index..] || raise, name[0, index]&.delete_prefix("::")]
+        when :global
+          [name, nil]
+        else
+          # `::Foo::Bar` is `Bar` in `Foo`, and `::Foo` is `Foo` in `""`
+          namespace, _, base = name.delete_prefix("::").rpartition("::")
+          [base, namespace]
+        end
+      end
+
+      def stats_result
+        targets = project.targets.each.with_object({}) do |target, hash| #$ Hash[Symbol, Project::Target]
+          hash[target.name] = target
+        end
+
+        stats = [] #: Array[Services::StatsCalculator::json_stats]
+
+        type_check_database.each_source do |path, result|
+          target = targets.fetch(result.target, nil) or next
+          relative_path = project.relative_path(path)
+
+          stats <<
+            if calls = result.stats
+              Services::StatsCalculator::SuccessStats.new(
+                target: target,
+                path: relative_path,
+                typed_calls_count: calls[:typed_calls],
+                untyped_calls_count: calls[:untyped_calls],
+                error_calls_count: calls[:error_calls]
+              ).as_json
+            else
+              Services::StatsCalculator::ErrorStats.new(target: target, path: relative_path).as_json
+            end
+        end
+
+        stats.sort_by! { _1[:path] }
       end
 
       # Methods that command socket clients cannot send because they control the server lifecycle
@@ -1377,14 +1787,12 @@ module Steep
 
           case
           when controller.code_path?(path)
-            controller.add_dirty_code_path(path)
+            controller.add_dirty_code_path(path, content)
           when controller.signature_path?(path)
-            controller.add_dirty_signature_path(path)
+            controller.add_dirty_signature_path(path, content)
           when controller.inline_path?(path)
             controller.add_dirty_inline_path(path, content)
           end
-
-          broadcast_notification(CustomMethods::FileReset.notification({ uri: PathHelper.to_uri(path).to_s, content: content }))
         end
 
         if typecheck_automatically
@@ -1416,6 +1824,10 @@ module Steep
 
       def push_diagnostics(path, diagnostics)
         if diagnostics
+          unless related_information_supported?
+            diagnostics = diagnostics.map { _1.except(:relatedInformation) }
+          end
+
           write_queue.push SendMessageJob.to_client(
             message: {
               method: :"textDocument/publishDiagnostics",

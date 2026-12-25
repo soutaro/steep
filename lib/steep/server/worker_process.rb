@@ -7,67 +7,38 @@ module Steep
 
       attr_reader :name
       attr_reader :wait_thread
-      attr_reader :index
-      attr_reader :io_socket
 
-      def initialize(reader:, writer:, io_socket: nil, stderr:, wait_thread:, name:, index: nil)
+      def initialize(reader:, writer:, stderr:, wait_thread:, name:)
         @reader = reader
         @writer = writer
         @stderr = stderr
-        @io_socket = io_socket
         @wait_thread = wait_thread
         @name = name
-        @index = index
       end
 
-      def self.start_worker(type, name:, steepfile:, steep_command:, index: nil, delay_shutdown: false, patterns: [])
+      def self.start_worker(type, name:, steepfile:, steep_command:)
         if Steep.can_fork? && !steep_command
-          fork_worker(
-            type,
-            name: name,
-            steepfile: steepfile,
-            index: index,
-            is_primary: index && (index[1] == 0 && index[0] >= 2),
-            delay_shutdown: delay_shutdown,
-            patterns: patterns
-          )
+          fork_worker(type, name: name, steepfile: steepfile)
         else
-          spawn_worker(
-            type,
-            name: name,
-            steepfile: steepfile,
-            steep_command: steep_command || "steep",
-            index: index,
-            delay_shutdown: delay_shutdown,
-            patterns: patterns
-          )
+          spawn_worker(type, name: name, steepfile: steepfile, steep_command: steep_command || "steep")
         end
       end
 
-      def self.fork_worker(type, name:, steepfile:, index:, delay_shutdown:, patterns:, is_primary:)
+      def self.fork_worker(type, name:, steepfile:)
         stdin_in, stdin_out = IO.pipe
         stdout_in, stdout_out = IO.pipe
-        sock_master, sock_worker = UNIXSocket.socketpair if is_primary
 
         worker = Drivers::Worker.new(stdout: stdout_out, stdin: stdin_in, stderr: STDERR)
 
         worker.steepfile = steepfile
         worker.worker_type = type
         worker.worker_name = name
-        worker.delay_shutdown = delay_shutdown
-        if (max, this = index)
-          worker.max_index = max
-          worker.index = this
-        end
-        worker.commandline_args = patterns
-        worker.io_socket = sock_worker
 
         pid = fork do
           Process.setpgid(0, 0)
           Steep.ui_logger.level = :fatal
           stdin_out.close
           stdout_in.close
-          sock_master&.close
           worker.run()
         end
 
@@ -82,20 +53,73 @@ module Steep
 
         stdin_in.close
         stdout_out.close
-        sock_worker&.close
 
         new(
           reader: reader,
           writer: writer,
           stderr: STDERR,
           wait_thread: wait_thread,
-          name: name,
-          index: index&.[](1),
-          io_socket: sock_master,
+          name: name
         )
       end
 
-      def self.spawn_worker(type, name:, steepfile:, steep_command:, index:, delay_shutdown:, patterns:)
+      def self.fork_typecheck_worker(service, name:, siblings:)
+        stdin_in, stdin_out = IO.pipe
+        stdout_in, stdout_out = IO.pipe
+
+        pid = fork do
+          status = 1
+
+          begin
+            Process.setpgid(0, 0)
+            Steep.ui_logger.level = :fatal
+            Steep.logger.current_tags.replace(["Steep #{VERSION}"])
+
+            # The worker talks to the master through its own pipes only
+            stdin_out.close
+            stdout_in.close
+            siblings.each do |sibling|
+              sibling.reader.close
+              sibling.writer.close
+            end
+            $stdin.reopen(File::NULL)
+            $stdout.reopen(File::NULL)
+
+            reader = LanguageServer::Protocol::Transport::Io::Reader.new(stdin_in)
+            writer = LanguageServer::Protocol::Transport::Io::Writer.new(stdout_out)
+
+            Steep.logger.tagged("typecheck:#{name}") do
+              Steep.logger.info "Starting typecheck worker forked from the master..."
+              TypeCheckWorker.new(project: service.project, reader: reader, writer: writer, service: service).run()
+            end
+
+            status = 0
+          rescue Interrupt
+            status = 0
+          rescue Exception => exn
+            Steep.log_error(exn)
+          ensure
+            # Skips the `at_exit` hooks of the master
+            exit!(status)
+          end
+        end
+
+        pid or raise
+
+        writer = LanguageServer::Protocol::Transport::Io::Writer.new(stdin_out)
+        reader = LanguageServer::Protocol::Transport::Io::Reader.new(stdout_in)
+
+        # @type var wait_thread: Thread & _ProcessWaitThread
+        wait_thread = _ = Thread.new { Process.waitpid(pid) }
+        wait_thread.define_singleton_method(:pid) { pid }
+
+        stdin_in.close
+        stdout_out.close
+
+        new(reader: reader, writer: writer, stderr: STDERR, wait_thread: wait_thread, name: name)
+      end
+
+      def self.spawn_worker(type, name:, steepfile:, steep_command:)
         args = ["--name=#{name}"]
         args << "--steepfile=#{steepfile}" if steepfile
         args << (%w(debug info warn error fatal unknown)[Steep.logger.level].yield_self {|log_level| "--log-level=#{log_level}" })
@@ -104,20 +128,9 @@ module Steep
           args << "--log-output=#{Steep.log_output}"
         end
 
-        if (max, this = index)
-          args << "--max-index=#{max}"
-          args << "--index=#{this}"
-        end
-
-        if delay_shutdown
-          args << "--delay-shutdown"
-        end
-
         command = case type
-                  when :interaction
-                    [steep_command, "worker", "--interaction", *args, *patterns]
                   when :typecheck
-                    [steep_command, "worker", "--typecheck", *args, *patterns]
+                    [steep_command, "worker", "--typecheck", *args]
                   else
                     raise "Unknown type: #{type}"
                   end
@@ -132,21 +145,7 @@ module Steep
         writer = LanguageServer::Protocol::Transport::Io::Writer.new(stdin)
         reader = LanguageServer::Protocol::Transport::Io::Reader.new(stdout)
 
-        new(reader: reader, writer: writer, stderr: stderr, wait_thread: thread, name: name, index: index&.[](1))
-      end
-
-      def self.start_typecheck_workers(steepfile:, args:, steep_command:, count: [Etc.nprocessors - 1, 1].max || raise, delay_shutdown: false)
-        count.times.map do |i|
-          start_worker(
-            :typecheck,
-            name: "typecheck@#{i}",
-            steepfile: steepfile,
-            steep_command: steep_command,
-            index: [count, i],
-            patterns: args,
-            delay_shutdown: delay_shutdown,
-          )
-        end
+        new(reader: reader, writer: writer, stderr: stderr, wait_thread: thread, name: name)
       end
 
       def redirect_to(worker)

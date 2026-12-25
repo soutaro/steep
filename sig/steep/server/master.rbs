@@ -115,15 +115,30 @@ module Steep
 
       attr_reader commandline_args: Array[String]
 
-      attr_reader interaction_worker: WorkerProcess?
+      # The launcher that starts and keeps the workers
+      #
+      # The master calls `#start` once on the `initialize` request, and `#stop` once after the server has shut down or the
+      # master has been killed. The master reaches the workers through the launcher only, and never holds them itself.
+      #
+      attr_reader launcher: SpawnLauncher | ForkLauncher
 
-      attr_reader typecheck_workers: Array[WorkerProcess]
+      # The threads reading the messages from the workers
+      attr_reader worker_threads: Array[Thread]
+
+      # Waits for the exit of a worker process, or the end of the main loop
+      attr_reader worker_waiter: ThreadWaiter
+
+      # The logger tags of the master, for the threads started after `#start`
+      @logger_tags: Array[TaggedLogging::tag]?
+
+      # `true` once `#start` is running its threads: the workers started then get their threads
+      @running: bool
 
       # Queue for processing incoming jobs and postpone a work
       #
       # ```rb
       # # Notify the *work/main* thread a message is arriving from a worker or client
-      # job_queue << ReceiveMessageJob.new(source: interaction_worker, message: message)
+      # job_queue << ReceiveMessageJob.new(source: worker, message: message)
       # ```
       #
       # ```rb
@@ -141,8 +156,6 @@ module Steep
 
       attr_reader current_type_check_request: TypeCheckController::Request?
 
-      attr_reader refork_mutex: Mutex
-
       attr_reader controller: TypeCheckController
 
       attr_reader result_controller: ResultController
@@ -158,13 +171,69 @@ module Steep
 
       attr_reader start_type_checking_queue: DelayQueue
 
-      @need_to_refork: boolish
+      # The type check results reported by the typecheck workers
+      attr_reader type_check_database: TypeCheckDatabase
+
+      # Answers goto requests and `$/steep/query/definition` from the database
+      attr_reader goto_resolver: GotoResolver
 
       # Type check requests waiting for the current type check to finish
       attr_reader pending_typecheck_requests: Array[TypeCheckController::Request]
 
       # Callbacks to be called when no type check is running anymore
       attr_reader typecheck_quiescent_callbacks: Array[^() -> void]
+
+      # Jobs that update or read the RBS environments in `controller.type_check_service`, run in the environment thread
+      #
+      # Updating an environment takes seconds on a large project, so the main thread never does it, except the update with
+      # the files of the project before forking the workers in `#start_workers`. Jobs run one at a time, and a job that has a
+      # result for the main thread pushes another job to `job_queue`.
+      #
+      attr_reader environment_queue: Thread::Queue
+
+      # The jobs of the current type check that are not handed to a worker yet
+      #
+      # The master hands the jobs out one by one, `TYPECHECK_JOBS_PER_WORKER` at a time to each worker, so that
+      # a worker that finishes early takes more files.
+      #
+      attr_reader pending_typecheck_jobs: Array[TypeCheckController::Request::job]
+
+      # The number of `$/steep/typecheck/file` requests each worker is working on
+      attr_reader typecheck_jobs_in_flight: Hash[WorkerProcess, Integer]
+
+      # The id of the latest interaction request -- hover, completion, signature help, and goto -- received
+      #
+      # Only the latest one is answered: the client sends a request on every keystroke and cursor move, and only the
+      # answer of the last one matters.
+      #
+      @latest_interaction_id: (String | Integer)?
+
+      # The number of the generations of the workers asked for by the changes of the declarations
+      #
+      # Only the update of the latest generation forks the workers, so that the changes coming one after another fork
+      # the workers once.
+      #
+      @environment_generation: Integer
+
+      # The retired workers told to exit, until their pipes are closed
+      attr_reader exiting_workers: Set[WorkerProcess]
+
+      # The `wait_thread` of the retired workers told to exit, which `#start` waits on without stopping the server
+      #
+      # Read by the thread of `#start`, and written by the main loop.
+      #
+      @exited_wait_threads: Set[Thread]
+
+      @exited_wait_threads_mutex: Thread::Mutex
+
+      # `true` once the client has sent `shutdown`: no more job goes to the workers, which stop at `exit`
+      @shutting_down: bool
+
+      # The number of `$/steep/typecheck/file` requests a worker gets ahead, to keep it busy while a response travels
+      TYPECHECK_JOBS_PER_WORKER: Integer
+
+      # The `SymbolKind` of the declarations in `workspace/symbol` results
+      WORKSPACE_SYMBOL_KINDS: Hash[TypeCheckDatabase::Entry::kind, LSP::Constant::SymbolKind::t]
 
       # The mtimes of the project files when they were loaded or reloaded
       #
@@ -181,26 +250,215 @@ module Steep
 
       @command_socket_mutex: Thread::Mutex
 
-      def initialize: (project: Project, reader: untyped, writer: untyped, interaction_worker: WorkerProcess?, typecheck_workers: Array[WorkerProcess], ?queue: Thread::Queue, ?refork: boolish) -> void
+      # `true` while the project is loaded on the `initialized` notification, not yet received
+      #
+      # The clients supporting the work done progress get the project loaded on `initialized`, because some of them,
+      # like VS Code, accept `window/workDoneProgress/create` only after sending it.
+      #
+      @loading_project_on_initialized: bool
+
+      def initialize: (project: Project, reader: untyped, writer: untyped, launcher: SpawnLauncher | ForkLauncher, ?queue: Thread::Queue) -> void
 
       # Start the Steep language server
       #
-      # Returns after the language server shutdown.
+      # Returns after the language server shutdown, and stops the launcher.
       # The shutdown process starts by `exit` message.
       #
       # Raises an exception if the worker processes doesn't shutdown properly, like being `#kill`-ed.
       # Exiting the process is assumed in the case of error.
       # The only one cleanup it does is stopping the worker processes, by `SIGKILL`.
+      # A retired worker that exits after the master tells it to is not an error.
       #
       def start: () -> void
 
+      # The typecheck workers of the launcher
+      def typecheck_workers: () -> Array[WorkerProcess]
+
+      # Starts the workers through the launcher, with the environments the project is loaded into, and their threads
+      #
+      # Called on the `initialize` request, once the project is loaded. The threads reading from the workers are
+      # started only while `#start` is running.
+      #
+      # `SpawnLauncher` starts the workers right away, which receive every RBS file and inline RBS source of the project,
+      # and the environment thread updates the environments with the files. `ForkLauncher` forks the workers once the
+      # environments have the files of the project and the definitions of its classes, which the main thread builds by
+      # itself before the environment thread has any job, and the workers start with them. The RBS files of the project
+      # are indexed on the environment thread afterwards.
+      #
+      # `progress` reports the steps while the environments are being updated, before the workers start.
+      #
+      def start_workers: (?WorkDoneProgress? progress) -> void
+
+      # Starts the threads of the workers while `#start` is running
+      def start_worker_threads: () -> void
+
+      # Starts the thread reading the messages from the worker, and waits for the exit of the worker
+      def start_worker_thread: (WorkerProcess worker) -> void
+
+      # Closes the pipes of the retired worker that has exited, and forgets it
+      def close_exited_worker: (WorkerProcess worker) -> void
+
+      # The retired workers not told to exit yet, which finish the jobs given to them
+      def retiring_workers: () -> Array[WorkerProcess]
+
+      # Forks the workers of the generation from the environments, unless a newer generation is asked for
+      #
+      # Called on the main loop while the environment thread waits after updating the environments. The workers start
+      # with the files and the definitions in the environments, and get the pending jobs.
+      #
+      def fork_workers: (Services::TypeCheckService service, Integer generation) -> void
+
+      # Builds the definitions of the classes, modules, and interfaces declared in the project, before the workers are
+      # forked from the environments
+      #
+      # The workers share the definitions with the master instead of building them one by one. A declaration that
+      # cannot be built is left to the validation.
+      #
+      def warm_definitions: (Services::TypeCheckService service) -> void
+
+      # Tells the retiring workers with no job in flight to exit
+      def release_retired_workers: () -> void
+
+      # Hands the pending jobs of the current type check to the workers that have room for more
+      #
+      # Each worker with room takes one job per round, so that the files are spread across the workers from the
+      # start, and a worker checks each file of a small project alone. Nothing is sent after `shutdown`.
+      #
+      def dispatch_typecheck_jobs: () -> void
+
+      # Indexes every library RBS file in every target that loads it, on the environment thread
+      #
+      # Called on `initialize`, after the RBS files of the project: the libraries take longer, and the interactions run
+      # in between.
+      #
+      def index_library_signatures: () -> void
+
+      # Collects the entries of the declarations in the files, as the target name and the absolute path, from the
+      # environments, and hands them to the main loop to store in the database
+      #
+      # Runs on the environment thread. The files of a target whose signatures failed to load are skipped: the index
+      # of the last loaded signatures would have stale locations.
+      #
+      def index_signatures: (Services::TypeCheckService service, Array[[Symbol, Pathname]] target_files) -> void
+
+      # Updates the environments with the changes, and indexes the RBS files and inline RBS sources among them
+      #
+      # The files whose type names are resolved to different names with the changes are indexed too, because the entries
+      # have the resolved names of the references.
+      #
+      # Runs on the environment thread.
+      #
+      def update_environments: (Services::TypeCheckService service, ChangeBuffer::changes changes, Array[[Symbol, Pathname]] signature_files) -> void
+
+      # The files whose type names are resolved to different names, as the target name and the absolute path
+      #
+      # The files of the project are indexed with the targets they belong to, and the libraries with every target. A file of
+      # the project resolved in the environment of another target is skipped.
+      #
+      def resolved_signature_files: (Hash[Symbol, Set[Pathname]] resolved_paths) -> Array[[Symbol, Pathname]]
+
+      # The RBS files and inline RBS sources among the changes, as the target name and the absolute path
+      def signature_files_in: (ChangeBuffer::changes changes) -> Array[[Symbol, Pathname]]
+
+      # Sends a `$/steep/typecheck/file` request of the job to the worker, with the content of the Ruby or RBS file, and
+      # stores the result in the database when the response comes back
+      #
+      # The worker validates the content of an RBS file as it is, without updating its environments, so that a file
+      # changed in its text only is validated at its latest positions by a worker whose environments have the older text.
+      #
+      # The response of a request that is superseded by a newer type check is ignored, except for handing the next
+      # job to the worker.
+      #
+      def send_typecheck_job: (WorkerProcess worker, TypeCheckController::Request request, TypeCheckController::Request::job job) -> void
+
+      # The content of a file for the workers, base64 encoded when it is not valid UTF-8
+      def wire_content: (String text) -> ChangeBuffer::content
+
+      # Sends the typecheck workers the latest contents of the files, as a `$/steep/file/load` notification
+      #
+      # The master is the source of truth of the file contents. The workers started by `SpawnLauncher` receive the RBS
+      # files and inline RBS sources of the project this way, and the changes of their declarations. The Ruby files to
+      # type check go with the `$/steep/typecheck/file` requests.
+      #
+      def broadcast_contents: (Array[Pathname] paths) -> void
+
+      # The result of a hover, completion, or signature help interaction
+      type interaction_result = InteractionProvider::Hover::result
+                              | InteractionProvider::Completion::result
+                              | InteractionProvider::SignatureHelp::result
+
+      # Runs the interaction of a request of the client on the environment thread, and yields its result there
+      #
+      # The interaction type checks the file on demand with the environments of the master, after the environment
+      # thread applies the changes received so far. Only the latest interaction runs: the ones requested before it
+      # are answered with `nil`. The block runs on the environment thread too, so that it renders the result with
+      # the environments without touching them from another thread; what it needs from the main loop, like the
+      # database, it hands to `job_queue`. Yields `nil` right away, on the main loop, when the request is not about
+      # a position in a file, or the project is not loaded yet.
+      #
+      def run_interaction: [T] (
+        untyped message,
+        ^(InteractionProvider provider, Pathname path, Integer line, Integer column) -> T interaction
+      ) { (T? result) -> void } -> void
+
+      # Answers a hover, completion, or signature help request of the client with the result of the interaction
+      #
+      # The result has what is at the position with the names of the declarations, and the master renders the
+      # documentation from its environments, on the environment thread the interaction ran on: the environment
+      # thread is the only one to touch the environments, and the definitions the interaction built are at hand.
+      #
+      # A signature help with `syntax_error` -- the file cannot be parsed while the user types -- is answered with
+      # the `activeSignatureHelp` of the request context, which the client sends while its signature help is
+      # showing, or `nil`.
+      #
+      def respond_to_interaction: (untyped message, interaction_result? result) -> void
+
+      # Hands the buffered file changes to the environment thread, and the typecheck workers
+      #
+      # Called when a type check or an interaction starts, so that the environments and the file contents in
+      # `controller.type_check_service` follow the files. The environment thread updates the environments, and indexes
+      # the changed RBS files and inline RBS sources.
+      #
+      # The workers get the changed RBS files and inline RBS sources only when the declarations changed (see
+      # `TypeCheckController#pop_declaration_changes`): with `SpawnLauncher`, the files are sent to the workers, which
+      # update their own environments, and with `ForkLauncher`, the typecheck workers are retired, the definitions are
+      # built, and the next generation is forked from the environments, with the jobs waiting for it. When the
+      # declarations stay the same, the workers go on with their environments, and validate the changed RBS files from
+      # the contents sent with their jobs.
+      #
+      # A work done progress is reported while the environments are being updated with the changed declarations.
+      #
+      def update_environment: () -> void
+
+      # The symbols of the RBS declarations matching `query` in `TypeCheckDatabase`, for `workspace/symbol`
+      #
+      # The declarations of an RBS file are found once the environment thread indexes the file, so the symbols may be
+      # missing for a while after `initialize`. The location of a symbol is the name of the declaration.
+      #
+      def workspace_symbol_result: (String query) -> Array[LSP::Interface::SymbolInformation]
+
+      # The name and the container name of the symbol of a declaration, from its fully qualified name
+      #
+      # * `::Foo::Bar` is `Bar` in `Foo`, and `::Foo` is `Foo` in `""`, for the types and constants
+      # * `::Foo::Bar#baz` is `#baz` and `::Foo::Bar.baz` is `.baz` in `Foo::Bar`, for the methods and attributes
+      # * A global has no container name
+      #
+      def workspace_symbol_name: (String name, TypeCheckDatabase::Entry::kind kind) -> [String, String?]
+
       # Stops the language server workers by sending SIGTERM
       #
-      # This skips the normal shutdown process defined in LSP.
+      # This skips the normal shutdown process defined in LSP, and stops the launcher.
       # The `#start` call will result in an exception.
       #
       def kill: () -> void
 
+      # Queues a message from a worker to the main loop, and drops it once the server is exiting
+      def enqueue_worker_message: (WorkerProcess worker, untyped message) -> void
+
+      # The typecheck workers and the retired workers whose pipes are not closed yet, which `#kill` stops
+      #
+      # `exit` goes to the workers but the ones told to exit already.
+      #
       def each_worker: () { (WorkerProcess) -> void } -> void
                      | () -> Enumerator[WorkerProcess, void]
 
@@ -216,6 +474,19 @@ module Steep
       #
       def work_done_progress_supported?: () -> bool
 
+      # Returns `true` if `relatedInformation` of diagnostics is supported by the client based on the `initialize` params
+      #
+      def related_information_supported?: () -> bool
+
+      # Returns `true` if the client accepts `LocationLink`s for the goto request, based on the `initialize` params
+      #
+      # The response has `Location`s with the range of the name otherwise.
+      #
+      def link_supported?: (GotoResolver::kind kind) -> bool
+
+      # Loads the project, starts the workers, and reports the steps as a work done progress
+      def load_project: () -> void
+
       def process_message_from_client: (untyped message) -> void
 
       def process_message_from_worker: (untyped message, worker: WorkerProcess) -> void
@@ -225,9 +496,12 @@ module Steep
 
       def finish_type_check: (TypeCheckController::Request) -> void
 
-      def on_type_check_update: (guid: String, path: Pathname, target: Project::Target, diagnostics: Array[LSPDiagnostic::json]?) -> void
-
-      def refork_workers: () -> void
+      # Stores the results reported by a worker in the database and publishes the diagnostics of the file
+      #
+      # Results of a guid other than the current request are dropped. The diagnostics published are the ones of
+      # `source` and `signature` concatenated, or nothing when both are skipped.
+      #
+      def on_type_check_update: (guid: String, path: Pathname, target: Project::Target, ?source: CustomMethods::TypeCheck__File::file_result?, ?signature: CustomMethods::TypeCheck__File::file_result?) -> void
 
       def broadcast_notification: (lsp_notification message) -> void
 
@@ -236,11 +510,6 @@ module Steep
       def fresh_request_id: () -> String
 
       def send_request: (method: String, worker: WorkerProcess, ?id: String, ?params: untyped?) ?{ (ResultHandler) -> void } -> ResultHandler
-
-
-      # Reforking need to skip `enqueue_write_job` because it's blocking while reforking.
-      # This method is used to send a reforking request to the worker without blocking.
-      def send_refork_request: (worker: WorkerProcess, ?id: String, params: untyped) ?{ (ResultHandler) -> void } -> ResultHandler
 
       def group_request: () { (GroupHandler) -> void } -> GroupHandler
 
@@ -261,7 +530,11 @@ module Steep
       #
       # `paths` is an array of absolute path strings to filter the result, or `nil` to return everything.
       #
+      # Answers `$/steep/query/diagnostics` from the database
       def collect_query_diagnostics: (String id, Array[String]? paths) -> void
+
+      # Answers `$/steep/stats` from the database
+      def stats_result: () -> CustomMethods::Stats::result
 
       def typecheck_request_from_command_socket?: (TypeCheckController::Request request) -> bool
 
@@ -315,6 +588,7 @@ module Steep
       #
       # * If `diagnostics` is `nil`, it skips sending notification
       # * If path is already pushed, the diagnostics will be merged
+      # * If the client doesn't support `relatedInformation`, it is removed from the diagnostics
       #
       def push_diagnostics: (Pathname path, Array[LSPDiagnostic::json]? diagnostics) -> void
 

@@ -37,23 +37,22 @@ module Steep
           Steep::PathHelper.to_uri(path)
         end
 
-        def as_json(assignment:)
-          {
-            guid: guid,
-            library_uris: assigned_uris(assignment, library_paths),
-            signature_uris: assigned_uris(assignment, signature_paths),
-            code_uris: assigned_uris(assignment, code_paths),
-            inline_uris: assigned_uris(assignment, inline_paths),
-            priority_uris: priority_paths.map {|path| uri(path).to_s }
-          }
-        end
+        def jobs
+          kinds = [[:code, code_paths], [:signature, signature_paths], [:library, library_paths], [:inline, inline_paths]] #: Array[[job_kind, Set[target_and_path]]]
+          jobs = [] #: Array[job]
 
-        def assigned_uris(assignment, paths)
-          paths.filter_map do |target_path|
-            if assignment =~ target_path
-              [target_path[0].to_s, uri(target_path[1]).to_s]
+          [true, false].each do |priority|
+            kinds.each do |kind, paths|
+              paths.each do |target_path|
+                next if checked_paths.include?(target_path)
+                next unless priority_paths.include?(target_path[1]) == priority
+
+                jobs << [kind, target_path[0], target_path[1]]
+              end
             end
           end
+
+          jobs
         end
 
         def total
@@ -186,55 +185,130 @@ module Steep
         end
       end
 
+      class FileContent
+        attr_reader :text
+        attr_reader :version
+
+        def initialize(text:, version:)
+          @text = text
+          @version = version
+        end
+
+        def update(text)
+          FileContent.new(text: text, version: version + 1)
+        end
+      end
+
       attr_reader :project
       attr_reader :open_paths
       attr_reader :active_groups
       attr_reader :new_active_groups
       attr_reader :dirty_code_paths, :dirty_signature_paths, :dirty_inline_paths
       attr_reader :files
-      attr_reader :inline_path_changes
+      attr_reader :signature_changes
+      attr_reader :updated_signature_paths
+      attr_reader :pending_declaration_changes
+      attr_reader :type_check_service
+      attr_reader :file_contents
+      attr_reader :changed_paths
 
       def initialize(project:)
         @project = project
 
         @files = TargetGroupFiles.new(project)
+        @type_check_service = nil
+        @file_contents = {}
+        @changed_paths = Set[]
         @open_paths = Set[]
         @active_groups = Set[].compare_by_identity
         @new_active_groups = Set[].compare_by_identity
         @dirty_code_paths = Set[]
         @dirty_signature_paths = Set[]
         @dirty_inline_paths = Set[]
-        @inline_path_changes = InlineSourceChangeDetector.new
+        @signature_changes = SignatureChangeDetector.new
+        @updated_signature_paths = Set[]
+        @pending_declaration_changes = Set[]
       end
 
-      def load(command_line_args:)
+      def load(command_line_args:, progress: nil)
         loader = Services::FileLoader.new(base_dir: project.base_dir)
 
+        service = @type_check_service = Services::TypeCheckService.new(project: project)
+        progress&.report(nil, "Loading files...")
+
         project.targets.each do |target|
-          signature_service = Services::SignatureService.load_from(target.new_env_loader(), implicitly_returns_nil: target.implicitly_returns_nil)
+          signature_service = service.signature_services.fetch(target.name)
           files.add_library_path(target, *signature_service.env_rbs_paths.to_a)
         end
-
-        files = {} #: Hash[String, String]
 
         project.targets.each do |target|
           loader.each_path_in_target(target, command_line_args) do |path|
             absolute_path = project.absolute_path(path)
-            self.files.add_path(absolute_path)
+            files.add_path(absolute_path)
             content = absolute_path.read
-            files[path.to_s] = content
-            if files.size > 1000
-              yield files.dup
-              files.clear
+
+            # The environments get the content with the first update
+            if kind = signature_kind(absolute_path)
+              signature_changes.add_source(absolute_path, content, kind: kind)
             end
 
-            if inline_path?(path)
-              inline_path_changes.add_source(path, content)
-            end
+            push_file_change(absolute_path, content)
           end
         end
+      end
 
-        yield files.dup unless files.empty?
+      def push_file_change(path, update)
+        return if files.library_path?(path)
+
+        relative_path = project.relative_path(path)
+        content = file_contents[relative_path]
+
+        text =
+          case update
+          when String
+            update
+          else
+            update.inject(content ? content.text : "") {|text, change| change.apply_to(text) }
+          end
+
+        return if content && content.text == text
+
+        file_contents[relative_path] = content ? content.update(text) : FileContent.new(text: text, version: 1)
+        changed_paths << relative_path
+
+        if kind = signature_kind(path)
+          signature_changes.push(path, text, kind: kind)
+        end
+      end
+
+      def signature_kind(path)
+        case
+        when signature_path?(path)
+          :rbs
+        when inline_path?(path)
+          :inline
+        end
+      end
+
+      def detect_declaration_changes
+        updated_paths = signature_changes.updated_paths
+        updated_signature_paths.merge(updated_paths)
+        pending_declaration_changes.merge(updated_paths)
+      end
+
+      def pop_declaration_changes
+        detect_declaration_changes()
+        paths = pending_declaration_changes.dup
+        pending_declaration_changes.clear
+        paths
+      end
+
+      def pop_file_changes
+        changes = changed_paths.each.with_object({}) do |path, hash| #$ ChangeBuffer::changes
+          hash[path] = [Services::ContentChange.string(file_contents.fetch(path).text)]
+        end
+        changed_paths.clear
+        changes
       end
 
       def code_path?(path)
@@ -254,19 +328,21 @@ module Steep
         files.inline_paths.registered_path?(path) || project.target_for_inline_source_path(path) != nil
       end
 
-      def add_dirty_code_path(path)
+      def add_dirty_code_path(path, update = nil)
         return if files.library_path?(path)
         if code_path?(path)
           files.add_path(path)
           dirty_code_paths << path
+          push_file_change(path, update) if update
         end
       end
 
-      def add_dirty_signature_path(path)
+      def add_dirty_signature_path(path, update = nil)
         return if files.library_path?(path)
         if signature_path?(path)
           files.add_path(path)
           dirty_signature_paths << path
+          push_file_change(path, update) if update
         end
       end
 
@@ -275,30 +351,7 @@ module Steep
         if inline_path?(path)
           files.add_path(path)
           dirty_inline_paths << path
-
-          unless inline_path_changes.has_source?(path)
-            inline_path_changes.add_source(path, "")
-          end
-
-          if update.is_a?(String)
-            inline_path_changes.replace_source(path, update)
-          else
-            inline_path_changes.accumulate_change(path, update)
-          end
-        end
-      end
-
-      def open_inline_path(path, content)
-        return if files.library_path?(path)
-
-        if inline_path?(path)
-          open_path(path)
-
-          if inline_path_changes.has_source?(path)
-            inline_path_changes.replace_source(path, content)
-          else
-            inline_path_changes.add_source(path, content)
-          end
+          push_file_change(path, update)
         end
       end
 
@@ -334,7 +387,7 @@ module Steep
         dirty_signature_paths.clear()
         dirty_inline_paths.clear()
         new_active_groups.clear()
-        inline_path_changes.reset
+        updated_signature_paths.clear()
       end
 
       def open_path(path)
@@ -457,15 +510,20 @@ module Steep
             inline_paths << [group, path]
           end
 
+          # The files depending on the declarations are type checked when the declarations changed, not on every change
+          # of the text. A dirty file without content is taken as changed.
+          detect_declaration_changes()
+
           signature_updated_groups = Set[] #: Set[group]
 
           signature_paths.each do |group, path|
-            signature_updated_groups << group
+            if updated_signature_paths.include?(path) || !signature_changes.has_source?(path)
+              signature_updated_groups << group
+            end
           end
 
-          updated_inline_paths = inline_path_changes.type_updated_paths(dirty_inline_paths)
           inline_paths.each do |group, path|
-            if updated_inline_paths.include?(path)
+            if updated_signature_paths.include?(path) || !signature_changes.has_source?(path)
               signature_updated_groups << group
             end
           end

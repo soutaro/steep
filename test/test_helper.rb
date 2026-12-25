@@ -595,9 +595,13 @@ module FactoryHelper
     @factory or raise "#factory should be called from inside with_factory"
   end
 
+  # Parses a type, keeping the type names as they are written
+  #
+  # The tests write the type names that are not defined in the environment, like `Integer` for `::Integer`.
+  #
   def parse_type(string, factory: self.factory, variables: [])
     type = RBS::Parser.parse_type(string, variables: variables)
-    factory.type(type)
+    factory.for_unresolved_type_names.type(type)
   end
 
   # @rbs (String, ?factory: AST::Types::Factory) -> Steep::Source
@@ -605,14 +609,74 @@ module FactoryHelper
     Steep::Source.parse(string, path: Pathname("test.rb"), factory: factory)
   end
 
+  # Parses a method type, keeping the type names as they are written
+  #
   def parse_method_type(string, factory: self.factory, variables: [])
     type = RBS::Parser.parse_method_type(string, variables: variables)
-    factory.method_type(type)
+    factory.for_unresolved_type_names.method_type(type)
   end
 end
 
 module LSPTestHelper
   LSP = LanguageServer::Protocol
+
+  # A launcher with the workers given from the beginning, like `SpawnLauncher`, for the tests of the master
+  class WorkersLauncher < Steep::Server::SpawnLauncher
+    # The service `#start` was called with
+    attr_reader :started_service #: Steep::Services::TypeCheckService?
+
+    # @rbs *workers: Steep::Server::WorkerProcess
+    def initialize(*workers)
+      super(steepfile: nil, steep_command: nil, typecheck_count: workers.size)
+      typecheck_workers.concat(workers)
+      @stopped = false
+    end
+
+    # @rbs (Steep::Services::TypeCheckService) -> void
+    def start(service)
+      @started_service = service
+    end
+
+    # @rbs () -> void
+    def stop
+      @stopped = true
+    end
+
+    # @rbs () -> bool
+    def stopped?
+      @stopped
+    end
+  end
+
+  # A launcher that gives the master the workers on `#start`, like `ForkLauncher`, for the tests of the master
+  class ForkedWorkersLauncher < Steep::Server::ForkLauncher
+    # The service `#start` was called with
+    attr_reader :started_service #: Steep::Services::TypeCheckService?
+
+    # The environments of each target when `#start` was called last, which the workers would be forked with
+    attr_reader :started_environments #: Hash[Symbol, RBS::Environment]?
+
+    # The number of the generations started
+    attr_reader :start_count #: Integer
+
+    # @rbs @workers: Array[Steep::Server::WorkerProcess]
+
+    # @rbs *workers: Steep::Server::WorkerProcess -- the workers given on `#start`, `typecheck_count` at a time
+    # @rbs typecheck_count: Integer
+    def initialize(*workers, typecheck_count: workers.size)
+      super(typecheck_count: typecheck_count)
+      @workers = workers
+      @start_count = 0
+    end
+
+    # @rbs (Steep::Services::TypeCheckService) -> void
+    def start(service)
+      @started_service = service
+      @started_environments = service.signature_services.transform_values(&:latest_env)
+      @start_count += 1
+      typecheck_workers.concat(@workers.shift(typecheck_count))
+    end
+  end
 
   def reader_pipe
     @reader_pipe ||= IO.pipe
@@ -709,6 +773,8 @@ module TypeConstructionHelper
       ),
       break_context: nil,
       self_type: instance_type,
+      instance_type: instance_type,
+      class_type: module_type,
       type_env: type_env,
       call_context: TypeInference::MethodCall::TopLevelContext.new(),
       variable_context: Context::TypeVariableContext.empty
@@ -729,20 +795,28 @@ module TypeConstructionHelper
     yield construction, typing
   end
 
+  # `UntypedReceiver` is skipped here: the tests using these helpers check other diagnostics,
+  # and many of them call methods on `untyped` values only as scaffolding.
+  # @rbs (Typing) -> Array[Diagnostic::Ruby::Base]
+  def typing_errors_except_untyped_receiver(typing)
+    typing.errors.reject {|e| e.is_a?(Steep::Diagnostic::Ruby::UntypedReceiver) }
+  end
+
   def assert_no_error(typing)
     assert_instance_of Typing, typing
-    assert_predicate typing.errors.map {|e| e.header_line }, :empty?
+    assert_predicate typing_errors_except_untyped_receiver(typing).map {|e| e.header_line }, :empty?
   end
 
   # @rbs (Typing, ?size: Integer) ?{ (Array[Diagnostic]) -> void } -> void
   def assert_typing_error(typing, size: nil)
     assert_instance_of Typing, typing
 
-    messages = typing.errors.map {|e| e.header_line }
+    errors = typing_errors_except_untyped_receiver(typing)
+    messages = errors.map {|e| e.header_line }
 
     if size
       assert_equal size, messages.size, "errors=#{messages.inspect}"
-      yield(typing.errors) if block_given?
+      yield(errors) if block_given?
     else
       refute_empty messages
     end

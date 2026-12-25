@@ -46,6 +46,113 @@ class TypeCheckServiceTest < Minitest::Test
     }
   end
 
+  def method_types(service, type_name, method_name)
+    definition = service.latest_builder.build_instance(RBS::TypeName.parse(type_name))
+    definition.methods.fetch(method_name).defs.map { _1.type.to_s }
+  end
+
+  def test_initialize__derived_libraries
+    project = Project.new(steepfile_path: Pathname.pwd + "Steepfile").tap do |project|
+      Project::DSL.eval(project) do
+        target :core do
+          check "lib/core.rb"
+          signature "sig/core.rbs"
+          library "securerandom"
+        end
+
+        target :main do
+          check "lib/main.rb"
+          signature "sig/main.rbs"
+          library "digest"
+        end
+      end
+    end
+
+    service = TypeCheckService.new(project: project)
+    core = service.signature_services.fetch(:core)
+    main = service.signature_services.fetch(:main)
+
+    # `main` is derived from `core`: `securerandom` is removed and `digest` is added
+    assert_operator core.latest_env.class_decls, :key?, RBS::TypeName.parse("::SecureRandom")
+    refute_operator core.latest_env.class_decls, :key?, RBS::TypeName.parse("::Digest")
+    refute_operator main.latest_env.class_decls, :key?, RBS::TypeName.parse("::SecureRandom")
+    assert_operator main.latest_env.class_decls, :key?, RBS::TypeName.parse("::Digest")
+
+    project.targets.each do |target|
+      derived = service.signature_services.fetch(target.name)
+      fresh = Services::SignatureService.load_from(target.new_env_loader, implicitly_returns_nil: target.implicitly_returns_nil)
+
+      assert_equal fresh.env_rbs_paths, derived.env_rbs_paths
+      assert_equal(
+        fresh.latest_env.sources.to_h { [_1.buffer.name, _1.declarations] },
+        derived.latest_env.sources.to_h { [_1.buffer.name, _1.declarations] }
+      )
+    end
+  end
+
+  def test_update__derived_files
+    service = Services::TypeCheckService.new(project: project)
+
+    paths = service.update(changes: reset_changes.merge(
+      Pathname("sig/core.rbs") => [ContentChange.string(<<~RBS)],
+        module M
+          class A
+            def foo: () -> B
+          end
+        end
+
+        class B
+        end
+      RBS
+      Pathname("sig/core_test.rbs") => [ContentChange.string(<<~RBS)]
+        module M
+          class B
+          end
+        end
+      RBS
+    ))
+    # The targets other than the base are derived, and no file is resolved again in place
+    assert_equal({}, paths)
+
+    core = service.signature_services.fetch(:core)
+    main = service.signature_services.fetch(:main)
+    test = service.signature_services.fetch(:test)
+
+    # `test` is unreferenced: only the target loads `sig/core_test.rbs`
+    assert_equal ["() -> ::B"], method_types(core, "::M::A", :foo)
+    assert_equal ["() -> ::B"], method_types(main, "::M::A", :foo)
+    assert_equal ["() -> ::M::B"], method_types(test, "::M::A", :foo)
+    refute_operator core.files, :key?, Pathname("sig/core_test.rbs")
+    assert_operator test.files, :key?, Pathname("sig/core_test.rbs")
+
+    # The sources are shared unless they are affected
+    assert_same core.latest_source(Pathname("sig/main.rbs")), main.latest_source(Pathname("sig/main.rbs"))
+    assert_same core.latest_source(Pathname("sig/main.rbs")), test.latest_source(Pathname("sig/main.rbs"))
+    assert_same core.latest_source(Pathname("sig/core.rbs")), main.latest_source(Pathname("sig/core.rbs"))
+    refute_same core.latest_source(Pathname("sig/core.rbs")), test.latest_source(Pathname("sig/core.rbs"))
+
+    project.targets.each do |target|
+      derived = service.signature_services.fetch(target.name)
+      fresh = Services::SignatureService.load_from(target.new_env_loader, implicitly_returns_nil: target.implicitly_returns_nil)
+      fresh.update(reset_changes.merge(
+        Pathname("sig/core.rbs") => [ContentChange.string(core.files.fetch(Pathname("sig/core.rbs")).content)],
+        Pathname("sig/core_test.rbs") => [ContentChange.string(test.files.fetch(Pathname("sig/core_test.rbs")).content)]
+      ).select {|path, _| (t = project.target_for_signature_path(path) || project.target_for_inline_source_path(path)) && (t == target || !t.unreferenced) })
+
+      assert_equal fresh.files.keys.sort, derived.files.keys.sort
+      assert_equal(
+        fresh.latest_env.sources.to_h { [_1.buffer.name, _1.declarations] },
+        derived.latest_env.sources.to_h { [_1.buffer.name, _1.declarations] }
+      )
+    end
+
+    # The derived services are updated in place after
+    paths = service.update(changes: { Pathname("sig/core_test.rbs") => [ContentChange.string("")] })
+    assert_equal({ test: Set[Pathname("sig/core.rbs")] }, paths)
+    assert_same test, service.signature_services.fetch(:test)
+    assert_equal ["() -> ::B"], method_types(test, "::M::A", :foo)
+  end
+
   def test_update_file__signature
     service = Services::TypeCheckService.new(project: project)
 
@@ -61,6 +168,46 @@ RBS
       assert_operator service.signature_services[:main].files, :key?, Pathname("sig/main.rbs")
       assert_operator service.signature_services[:test].files, :key?, Pathname("sig/main.rbs")
     end
+  end
+
+  def test_update__resolved_paths
+    service = Services::TypeCheckService.new(project: project)
+
+    service.update(changes: reset_changes.merge(
+      Pathname("sig/core.rbs") => [ContentChange.string(<<~RBS)]
+        module M
+          class A
+            def foo: () -> B
+          end
+        end
+
+        class B
+        end
+      RBS
+    ))
+
+    # `test` is unreferenced, and only the target loads `sig/core_test.rbs`
+    paths = service.update(changes: {
+      Pathname("sig/core_test.rbs") => [ContentChange.string(<<~RBS)]
+        module M
+          class B
+          end
+        end
+      RBS
+    })
+    assert_equal({ test: Set[Pathname("sig/core.rbs")] }, paths)
+
+    # Every target loads `sig/main.rbs`
+    paths = service.update(changes: {
+      Pathname("sig/core_test.rbs") => [ContentChange.string("")],
+      Pathname("sig/main.rbs") => [ContentChange.string(<<~RBS)]
+        module M
+          class B
+          end
+        end
+      RBS
+    })
+    assert_equal({ core: Set[Pathname("sig/core.rbs")], main: Set[Pathname("sig/core.rbs")], inline: Set[Pathname("sig/core.rbs")] }, paths)
   end
 
   def test_update_file__signature_unreferenced
@@ -106,17 +253,18 @@ RUBY
     }.tap do |changes|
       service.update(changes: changes)
 
-      service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
+      file = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core }) or raise
 
-      service.source_files[Pathname("lib/core.rb")].tap do |file|
-        assert_any!(file.errors, size: 1) do |error|
-          assert_instance_of Diagnostic::Ruby::SyntaxError, error
-          assert_equal 1, error.location.line
-          assert_equal 13, error.location.column
-          assert_equal 2, error.location.last_line
-          assert_equal 0, error.location.last_column
-        end
+      assert_any!(file.errors, size: 1) do |error|
+        assert_instance_of Diagnostic::Ruby::SyntaxError, error
+        assert_equal 1, error.location.line
+        assert_equal 13, error.location.column
+        assert_equal 2, error.location.last_line
+        assert_equal 0, error.location.last_column
       end
+
+      # The service keeps the content of the file only
+      assert_nil service.source_files[Pathname("lib/core.rb")].errors
     end
   end
 
@@ -153,14 +301,12 @@ end
 RUBY
     }.tap do |changes|
       service.update(changes: changes)
-      service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
+      file = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core }) or raise
 
-      service.source_files[Pathname("lib/core.rb")].tap do |file|
-        assert_any!(file.errors, size: 1) do |error|
-          assert_instance_of Diagnostic::Ruby::AnnotationSyntaxError, error
-          assert_equal "Array[", error.location.source
-          assert_equal "Syntax error caused by token `pEOF`", error.message
-        end
+      assert_any!(file.errors, size: 1) do |error|
+        assert_instance_of Diagnostic::Ruby::AnnotationSyntaxError, error
+        assert_equal "Array[", error.location.source
+        assert_equal "Syntax error caused by token `pEOF`", error.message
       end
     end
   end
@@ -184,12 +330,12 @@ RUBY
     }.tap do |changes|
       service.update(changes: changes)
 
-      service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
-      service.typecheck_source(path: Pathname("lib/main.rb"), target: project.targets.find { _1.name == :main })
+      core = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core }) or raise
+      main = service.typecheck_source(path: Pathname("lib/main.rb"), target: project.targets.find { _1.name == :main }) or raise
 
-      assert_equal [], service.diagnostics.dig(Pathname("lib/core.rb"))
+      assert_equal [], core.diagnostics
 
-      service.diagnostics[Pathname("lib/main.rb")].tap do |errors|
+      main.diagnostics.tap do |errors|
         assert_equal 1, errors.size
         assert_instance_of Diagnostic::Ruby::UnresolvedOverloading, errors[0]
       end
@@ -224,13 +370,13 @@ RUBY
     }.tap do |changes|
       service.update(changes: changes)
 
-      service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
-      service.typecheck_source(path: Pathname("lib/main.rb"), target: project.targets.find { _1.name == :main })
-      service.typecheck_source(path: Pathname("test/core_test.rb"), target: project.targets.find { _1.name == :test })
+      core = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core }) or raise
+      main = service.typecheck_source(path: Pathname("lib/main.rb"), target: project.targets.find { _1.name == :main }) or raise
+      core_test = service.typecheck_source(path: Pathname("test/core_test.rb"), target: project.targets.find { _1.name == :test }) or raise
 
-      assert_equal [], service.diagnostics.dig(Pathname("lib/core.rb"))
-      assert_equal [], service.diagnostics.dig(Pathname("lib/main.rb"))
-      assert_equal [], service.diagnostics.dig(Pathname("test/core_test.rb"))
+      assert_equal [], core.diagnostics
+      assert_equal [], main.diagnostics
+      assert_equal [], core_test.diagnostics
     end
   end
 
@@ -255,23 +401,21 @@ RUBY
     }.tap do |changes|
       service.update(changes: changes)
 
-      service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
-      service.typecheck_source(path: Pathname("lib/main.rb"), target: project.targets.find { _1.name == :main })
-      service.typecheck_source(path: Pathname("test/core_test.rb"), target: project.targets.find { _1.name == :test })
+      core = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core }) or raise
+      main = service.typecheck_source(path: Pathname("lib/main.rb"), target: project.targets.find { _1.name == :main }) or raise
+      core_test = service.typecheck_source(path: Pathname("test/core_test.rb"), target: project.targets.find { _1.name == :test }) or raise
 
-      service.diagnostics[Pathname("lib/core.rb")].tap do |errors|
-        assert_any!(errors, size: 1) do |error|
-          assert_instance_of Diagnostic::Ruby::UnknownConstant, errors[0]
-          assert_equal :CoreTest, error.name
-        end
+      core.diagnostics.tap do |errors|
+        assert_equal [Diagnostic::Ruby::UnknownConstant, Diagnostic::Ruby::UntypedReceiver], errors.map(&:class)
+        assert_equal :CoreTest, errors[0].name
+        assert_equal :new, errors[1].method_name
       end
-      service.diagnostics[Pathname("lib/main.rb")].tap do |errors|
-        assert_any!(errors, size: 1) do |error|
-          assert_instance_of Diagnostic::Ruby::UnknownConstant, errors[0]
-          assert_equal :CoreTest, error.name
-        end
+      main.diagnostics.tap do |errors|
+        assert_equal [Diagnostic::Ruby::UnknownConstant, Diagnostic::Ruby::UntypedReceiver], errors.map(&:class)
+        assert_equal :CoreTest, errors[0].name
+        assert_equal :new, errors[1].method_name
       end
-      assert_equal [], service.diagnostics.dig(Pathname("test/core_test.rb"))
+      assert_equal [], core_test.diagnostics
     end
   end
 
@@ -291,14 +435,59 @@ RUBY
       service.validate_signature(path: Pathname("sig/core.rbs"), target: project.targets.find { _1.name == :core })
       service.validate_signature(path: Pathname("sig/main.rbs"), target: project.targets.find { _1.name == :main })
 
-      service.diagnostics[Pathname("sig/core.rbs")].tap do |errors|
+      service.signature_diagnostics[Pathname("sig/core.rbs")].tap do |errors|
         assert_any!(errors, size: 1) do |error|
           assert_instance_of Diagnostic::Signature::InvalidTypeApplication, error
         end
       end
 
-      assert_empty service.diagnostics[Pathname("sig/main.rbs")]
+      assert_empty service.signature_diagnostics[Pathname("sig/main.rbs")]
     end
+  end
+
+  def test_validate__content
+    service = Services::TypeCheckService.new(project: project)
+    service.update(changes: reset_changes)
+    core = project.targets.find { _1.name == :core } or raise
+
+    service.update(changes: { Pathname("sig/core.rbs") => [ContentChange.string("class Core\n  def foo: () -> Strin\nend\n")] })
+
+    # The content is validated as it is, with the environment as it is
+    service.validate_signature(path: Pathname("sig/core.rbs"), target: core, content: "# Core\n\nclass Core\n  def foo: () -> Strin\nend\n").tap do |diagnostics|
+      assert_any!(diagnostics, size: 1) do |error|
+        assert_instance_of Diagnostic::Signature::UnknownTypeName, error
+        assert_equal 4, error.location.start_line
+      end
+    end
+
+    assert_equal "class Core\n  def foo: () -> Strin\nend\n", service.signature_services.fetch(:core).files.fetch(Pathname("sig/core.rbs")).content
+
+    # A content that cannot be parsed reports the syntax error
+    service.validate_signature(path: Pathname("sig/core.rbs"), target: core, content: "class Core\n  def\nend\n").tap do |diagnostics|
+      assert_any!(diagnostics, size: 1) do |error|
+        assert_instance_of Diagnostic::Signature::SyntaxError, error
+      end
+    end
+  end
+
+  def test_validate__content__syntax_error
+    service = Services::TypeCheckService.new(project: project)
+    service.update(changes: reset_changes)
+    core = project.targets.find { _1.name == :core } or raise
+
+    service.update(changes: { Pathname("sig/core.rbs") => [ContentChange.string("class Core\n  def foo: () -> )\nend\n")] })
+    assert_instance_of Services::SignatureService::SyntaxErrorStatus, service.signature_services.fetch(:core).status
+
+    # The content reports its own syntax error, not the one of the text in the environment
+    service.validate_signature(path: Pathname("sig/core.rbs"), target: core, content: "# Core\n\nclass Core\n  def foo: () -> )\nend\n").tap do |diagnostics|
+      assert_any!(diagnostics, size: 1) do |error|
+        assert_instance_of Diagnostic::Signature::SyntaxError, error
+        assert_equal 4, error.location.start_line
+      end
+    end
+
+    # A content that can be parsed has no syntax error
+    assert_empty service.validate_signature(path: Pathname("sig/core.rbs"), target: core, content: "class Core\n  def foo: () -> String\nend\n")
   end
 
   def test_validate__other_target
@@ -321,8 +510,8 @@ RBS
       service.validate_signature(path: Pathname("sig/core.rbs"), target: project.targets.find { _1.name == :core })
       service.validate_signature(path: Pathname("sig/main.rbs"), target: project.targets.find { _1.name == :main })
 
-      assert_empty service.diagnostics[Pathname("sig/core.rbs")]
-      assert_empty service.diagnostics[Pathname("sig/main.rbs")]
+      assert_empty service.signature_diagnostics[Pathname("sig/core.rbs")]
+      assert_empty service.signature_diagnostics[Pathname("sig/main.rbs")]
     end
   end
 
@@ -347,20 +536,88 @@ RBS
       service.validate_signature(path: Pathname("sig/main.rbs"), target: project.targets.find { _1.name == :main })
       service.validate_signature(path: Pathname("sig/core_test.rbs"), target: project.targets.find { _1.name == :test })
 
-      service.diagnostics[Pathname("sig/core.rbs")].tap do |errors|
+      service.signature_diagnostics[Pathname("sig/core.rbs")].tap do |errors|
         assert_any!(errors, size: 1) do |error|
           assert_instance_of Diagnostic::Signature::UnknownTypeName, error
         end
       end
-      service.diagnostics[Pathname("sig/main.rbs")].tap do |errors|
+      service.signature_diagnostics[Pathname("sig/main.rbs")].tap do |errors|
         assert_any!(errors, size: 1) do |error|
           assert_instance_of Diagnostic::Signature::UnknownTypeName, error
         end
       end
-      assert_empty service.diagnostics[Pathname("sig/core_test.rbs")]
+      assert_empty service.signature_diagnostics[Pathname("sig/core_test.rbs")]
     end
   end
 
+
+  def test_validate__duplicated_method_definition__interface_in_other_file
+    service = Services::TypeCheckService.new(project: project)
+    service.update(changes: reset_changes)
+
+    {
+      Pathname("sig/core.rbs") => [ContentChange.string(<<RBS)],
+interface _HasItems
+  def items: () -> Array[Integer]
+end
+RBS
+      Pathname("sig/main.rbs") => [ContentChange.string(<<RBS)],
+class Main
+  include _HasItems
+
+  attr_reader items: Array[Integer]
+end
+RBS
+    }.tap do |changes|
+      service.update(changes: changes)
+      service.validate_signature(path: Pathname("sig/core.rbs"), target: project.targets.find { _1.name == :core })
+      service.validate_signature(path: Pathname("sig/main.rbs"), target: project.targets.find { _1.name == :main })
+
+      # The interface doesn't know the class including it
+      assert_empty service.signature_diagnostics[Pathname("sig/core.rbs")]
+
+      service.signature_diagnostics[Pathname("sig/main.rbs")].tap do |errors|
+        assert_any!(errors, size: 1) do |error|
+          assert_instance_of Diagnostic::Signature::DuplicatedMethodDefinition, error
+          assert_equal "attr_reader items: Array[Integer]", error.location.source
+          assert_equal ["sig/core.rbs:2:2...2:33"], error.related_locations.map { RBS::Location.to_string(_1) }
+        end
+      end
+    end
+  end
+
+  def test_validate__duplicated_method_definition__same_file
+    service = Services::TypeCheckService.new(project: project)
+    service.update(changes: reset_changes)
+
+    {
+      Pathname("sig/core.rbs") => [ContentChange.string(<<RBS)],
+class Core
+  def foo: () -> void
+  def foo: () -> Integer
+end
+RBS
+    }.tap do |changes|
+      service.update(changes: changes)
+      service.validate_signature(path: Pathname("sig/core.rbs"), target: project.targets.find { _1.name == :core })
+
+      # Reported at each of the definitions, with the other definition as the related location
+      service.signature_diagnostics[Pathname("sig/core.rbs")].tap do |errors|
+        assert_equal 2, errors.size
+        errors.each do |error|
+          assert_instance_of Diagnostic::Signature::DuplicatedMethodDefinition, error
+        end
+
+        assert_equal(
+          [
+            ["def foo: () -> Integer", ["def foo: () -> void"]],
+            ["def foo: () -> void", ["def foo: () -> Integer"]]
+          ],
+          errors.map { [_1.location.source, _1.related_locations.map(&:source)] }.sort
+        )
+      end
+    end
+  end
 
   def test_update_signature_3
     # Syntax error in RBS will be reported
@@ -377,7 +634,7 @@ RBS
       service.validate_signature(path: Pathname("sig/core.rbs"), target: project.targets.find { _1.name == :core })
 
       # SyntaxError is reported to all of the targets
-      service.diagnostics[Pathname("sig/core.rbs")].tap do |errors|
+      service.signature_diagnostics[Pathname("sig/core.rbs")].tap do |errors|
         assert_equal 4, errors.size
         errors.each do |error|
           assert_instance_of Diagnostic::Signature::SyntaxError, error
@@ -400,7 +657,7 @@ RBS
 
       service.validate_signature(path: Pathname("sig/core.rbs"), target: project.targets.find { _1.name == :core })
 
-      service.diagnostics[Pathname("sig/core.rbs")].tap do |errors|
+      service.signature_diagnostics[Pathname("sig/core.rbs")].tap do |errors|
         assert_any!(errors, size: 1) do |error|
           assert_instance_of Diagnostic::Signature::UnknownTypeName, errors[0]
           assert_equal "Cannot find type `::Foo::Bar`", error.header_line
@@ -425,9 +682,9 @@ RBS
       RUBY
     }.tap do |changes|
       service.update(changes: changes)
-      service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
+      file = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core }) or raise
 
-      assert_equal [], service.diagnostics[Pathname("lib/core.rb")]
+      assert_equal [], file.diagnostics
     end
   end
 
@@ -448,11 +705,11 @@ RBS
     }.tap do |changes|
       service.update(changes: changes)
 
-      service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
+      file = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core }) or raise
 
       assert_equal(
         [Diagnostic::Ruby::NoMethod, Diagnostic::Ruby::InvalidIgnoreComment, Diagnostic::Ruby::InvalidIgnoreComment],
-        service.diagnostics[Pathname("lib/core.rb")].map {|d| d.class }
+        file.diagnostics.map {|d| d.class }
       )
     end
   end
@@ -482,14 +739,14 @@ RUBY
     }.tap do |changes|
       service.update(changes: changes)
 
-      service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
+      file = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core }) or raise
 
-      assert_any!(service.diagnostics[Pathname("lib/core.rb")]) do |error|
+      assert_any!(file.diagnostics) do |error|
         assert_instance_of Diagnostic::Ruby::RedundantIgnoreComment, error
         assert_equal "steep:ignore", error.location.source
       end
 
-      assert_any!(service.diagnostics[Pathname("lib/core.rb")]) do |error|
+      assert_any!(file.diagnostics) do |error|
         assert_instance_of Diagnostic::Ruby::RedundantIgnoreComment, error
         assert_equal "steep:ignore:start\n1+2\n# steep:ignore:end", error.location.source
       end
@@ -516,7 +773,7 @@ RBS
       assert_operator service, :source_file?, Pathname("lib/inline.rb")
     end
 
-    service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
+    (service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }) or raise).diagnostics.tap do |diagnostics|
       assert_instance_of Array, diagnostics
       assert_empty diagnostics
     end
@@ -547,7 +804,7 @@ RBS
       assert_operator service, :source_file?, Pathname("lib/inline.rb")
     end
 
-    service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
+    (service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }) or raise).diagnostics.tap do |diagnostics|
       assert_instance_of Array, diagnostics
       assert_any!(diagnostics) do |error|
         assert_instance_of Diagnostic::Ruby::MethodBodyTypeMismatch, error
@@ -580,7 +837,7 @@ RBS
       assert_operator service, :source_file?, Pathname("lib/inline.rb")
     end
 
-    service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
+    (service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }) or raise).diagnostics.tap do |diagnostics|
       assert_instance_of Array, diagnostics
       assert_empty diagnostics
     end
@@ -617,7 +874,7 @@ RUBY
       assert_operator service, :source_file?, Pathname("lib/inline.rb")
     end
 
-    service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
+    (service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }) or raise).diagnostics.tap do |diagnostics|
       assert_instance_of Array, diagnostics
     end
 
@@ -655,7 +912,7 @@ RBS
       assert_operator service, :source_file?, Pathname("lib/inline.rb")
     end
 
-    service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
+    (service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }) or raise).diagnostics.tap do |diagnostics|
       assert_instance_of Array, diagnostics
       assert_any!(diagnostics) do |error|
         assert_instance_of Diagnostic::Ruby::UnexpectedError, error
@@ -714,7 +971,7 @@ RUBY
       assert_operator service, :source_file?, Pathname("lib/inline.rb")
     end
 
-    service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
+    (service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }) or raise).diagnostics.tap do |diagnostics|
       assert_instance_of Array, diagnostics
       assert_empty diagnostics
     end
@@ -754,9 +1011,8 @@ RUBY
       assert_operator service, :source_file?, Pathname("lib/inline.rb")
     end
 
-    service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
-      assert_nil diagnostics
-    end
+    # The type checking is skipped while the signatures fail to load
+    assert_nil service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline })
 
     service.validate_signature(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
       assert_instance_of Array, diagnostics
@@ -797,7 +1053,7 @@ RUBY
       assert_operator service, :source_file?, Pathname("lib/inline.rb")
     end
 
-    service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
+    (service.typecheck_source(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }) or raise).diagnostics.tap do |diagnostics|
       assert_instance_of Array, diagnostics
       # Type checking may pass or fail depending on when the duplication is detected
     end
@@ -841,9 +1097,9 @@ RUBY
       assert_instance_of Services::SignatureService::AncestorErrorStatus, sig_service.status
 
       # typecheck_source should return LibraryRBSError diagnostics for each signature error
-      diagnostics = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
-      refute_nil diagnostics, "Library-originated diagnostics should be reported on source files"
-      assert_any!(diagnostics) do |error|
+      file = service.typecheck_source(path: Pathname("lib/core.rb"), target: project.targets.find { _1.name == :core })
+      refute_nil file, "Library-originated diagnostics should be reported on source files"
+      assert_any!((file or raise).diagnostics) do |error|
         assert_instance_of Diagnostic::Ruby::LibraryRBSError, error
         assert_equal Pathname("lib/core.rb"), Pathname(error.location.buffer.name)
         assert_instance_of Diagnostic::Signature::SuperclassMismatch, error.error

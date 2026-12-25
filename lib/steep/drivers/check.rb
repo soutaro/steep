@@ -354,20 +354,17 @@ module Steep
         server_reader = LSP::Transport::Io::Reader.new(server_read)
         server_writer = LSP::Transport::Io::Writer.new(server_write)
 
-        typecheck_workers = Server::WorkerProcess.start_typecheck_workers(
+        launcher = Server::WorkerLauncher.create(
           steepfile: project.steepfile_path,
-          args: command_line_patterns,
-          delay_shutdown: true,
           steep_command: jobs_option.steep_command,
-          count: jobs_option.jobs_count_value
+          typecheck_count: jobs_option.jobs_count_value
         )
 
         master = Server::Master.new(
           project: project,
           reader: server_reader,
           writer: server_writer,
-          interaction_worker: nil,
-          typecheck_workers: typecheck_workers
+          launcher: launcher
         )
         master.typecheck_automatically = false
         master.commandline_args.push(*command_line_patterns)
@@ -384,7 +381,9 @@ module Steep
 
         yield client_reader, client_writer
       ensure
-        if client_reader && client_writer
+        # The master may have died of an error, for example when a worker process exits unexpectedly.
+        # It never responds to `shutdown` then, so waiting for the response blocks forever.
+        if client_reader && client_writer && main_thread&.alive?
           shutdown_exit(reader: client_reader, writer: client_writer)
         end
         main_thread&.join()

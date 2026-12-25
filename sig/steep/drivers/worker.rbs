@@ -11,16 +11,6 @@ module Steep
 
       attr_accessor worker_name: String
 
-      attr_accessor delay_shutdown: bool
-
-      attr_accessor max_index: Integer
-
-      attr_accessor index: Integer
-
-      attr_accessor commandline_args: Array[String]
-
-      attr_accessor io_socket: UNIXSocket?
-
       include Utils::DriverHelper
 
       def initialize: (stdout: IO, stderr: IO, stdin: IO) -> void

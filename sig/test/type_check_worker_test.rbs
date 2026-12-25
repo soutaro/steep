@@ -21,46 +21,33 @@ class TypeCheckWorkerTest < Minitest::Test
 
   def dirs: () -> untyped
 
+  # Returns the wire entries as `[name, kind (or role without kind), start_line, start_character, end_line, end_character]`
+  def summarize_entries: (untyped entries) -> Array[Array[untyped]]
+
   # @rbs (Server::TypeCheckWorker) { (Thread) -> void } -> void
   def run_worker: (Server::TypeCheckWorker) { (Thread) -> void } -> void
 
-  def shutdown!: () -> untyped
-
-  def assignment: () -> untyped
-
-  def test_worker_shutdown: () -> untyped
+  def test_worker_exit: () -> untyped
 
   def test_handle_request_initialize: () -> untyped
 
-  def test_handle_request_document_did_change: () -> untyped
+  def test_handle_request_file_load: () -> untyped
 
-  def test_handle_request_typecheck_start: () -> untyped
-
-  def test_handle_job_start_typecheck: () -> untyped
+  def test_handle_request_typecheck_file: () -> untyped
 
   def test_handle_job_validate_app_signature: () -> untyped
 
-  def test_handle_job_validate_app_signature_skip: () -> untyped
-
   def test_handle_job_validate_lib_signature: () -> untyped
-
-  def test_handle_job_validate_lib_signature_skip: () -> untyped
 
   def test_handle_job_typecheck_code: () -> untyped
 
-  def test_handle_job_typecheck_code_diagnostics: () -> untyped
+  def test_handle_job_typecheck_code_entries: () -> untyped
 
-  def test_handle_job_typecheck_skip: () -> untyped
+  def test_handle_job_typecheck_code_diagnostics: () -> untyped
 
   def test_handle_job_typecheck_inline__no_error: () -> untyped
 
   def test_handle_job_typecheck_inline__implementation_error: () -> untyped
 
   def test_handle_job_typecheck_inline__type_decl_error: () -> untyped
-
-  def test_job_workspace_symbol: () -> untyped
-
-  def test_job_stats: () -> untyped
-
-  def test_goto_definition_from_ruby: () -> untyped
 end

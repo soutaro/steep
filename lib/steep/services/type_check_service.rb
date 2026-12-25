@@ -28,6 +28,10 @@ module Steep
           new(path: path, node: false, content: content, errors: [error], typing: nil, ignores: nil)
         end
 
+        def self.with_diagnostics(path:, content:, diagnostics:)
+          new(path: path, node: false, content: content, errors: diagnostics, typing: nil, ignores: nil)
+        end
+
         def self.with_typing(path:, content:, typing:, node:, ignores:)
           new(path: path, node: node, content: content, errors: nil, typing: typing, ignores: ignores)
         end
@@ -53,14 +57,12 @@ module Steep
             errors
           when typing && ignores
             errors = [] #: Array[Diagnostic::Ruby::Base]
-            error_lines = [] #: Array[Integer]
 
             used_comments = Set[].compare_by_identity #: Set[Source::IgnoreRanges::ignore]
 
             typing.errors.each do |diagnostic|
               case diagnostic.location
               when ::Parser::Source::Range
-                error_lines |= (diagnostic.location.first_line..diagnostic.location.last_line).to_a
                 if ignore = ignores.ignore?(diagnostic.location.first_line, diagnostic.location.last_line, diagnostic.diagnostic_code)
                   used_comments << ignore
                   next
@@ -103,9 +105,19 @@ module Steep
         @project = project
 
         @source_files = {}
-        @signature_services = project.targets.each.with_object({}) do |target, hash| #$ Hash[Symbol, SignatureService]
+        @signature_services = {}
+
+        base = nil #: SignatureService?
+        project.targets.each do |target|
           loader = Project::Target.construct_env_loader(options: target.options, project: project)
-          hash[target.name] = SignatureService.load_from(loader, implicitly_returns_nil: target.implicitly_returns_nil)
+          service = base&.derive(
+            library_paths: SignatureService.library_paths(loader),
+            changes: {},
+            implicitly_returns_nil: target.implicitly_returns_nil
+          )
+          service ||= SignatureService.load_from(loader, implicitly_returns_nil: target.implicitly_returns_nil)
+          base ||= service
+          @signature_services[target.name] = service
         end
         @signature_validation_diagnostics = project.targets.each.with_object({}) do |target, hash| #$ Hash[Symbol, Hash[Pathname, Array[Diagnostic::Signature::Base]]]
           hash[target.name] = {}
@@ -142,35 +154,19 @@ module Steep
         signature_diagnostics
       end
 
-      def diagnostics
-        each_diagnostics.to_h
-      end
-
-      def each_diagnostics(&block)
-        if block
-          signature_diagnostics.each do |path, diagnostics|
-            yield [path, diagnostics]
-          end
-
-          source_files.each_value do |file|
-            yield [file.path, file.diagnostics]
-          end
-        else
-          enum_for :each_diagnostics
-        end
-      end
-
       def update(changes:)
-        Steep.measure "#update_signature" do
+        resolved_paths = Steep.measure "#update_signature" do
           update_signature(changes: changes)
         end
 
         Steep.measure "#update_sources" do
           update_sources(changes: changes)
         end
+
+        resolved_paths
       end
 
-      def validate_signature(path:, target:)
+      def validate_signature(path:, target:, content: nil)
         Steep.logger.tagged "#validate_signature(path=#{path})" do
           Steep.measure "validation" do
             service = signature_services.fetch(target.name)
@@ -179,70 +175,68 @@ module Steep
               raise "#{path} is not library nor signature of #{target.name}"
             end
 
+            source = nil #: RBS::Source::RBS | RBS::Source::Ruby | RBS::ParsingError | Diagnostic::Signature::Base | nil
+
             case service.status
             when SignatureService::SyntaxErrorStatus
-              diagnostics = service.status.diagnostics.select do |diag|
-                diag.location or raise
-                Pathname(diag.location.buffer.name) == path &&
-                  (diag.is_a?(Diagnostic::Signature::SyntaxError) || diag.is_a?(Diagnostic::Signature::UnexpectedError))
+              if content
+                # The content given reports its own syntax error: the file in the environment may be older, in its text,
+                # than the content. The type names are not resolved, because the environment may not have the
+                # declarations of the file.
+                source = service.load_rbs_file(path, content, []).source
+                diagnostics = parsing_error_diagnostics(source)
+              else
+                source = service.status.files[path]
+                diagnostics = service.status.diagnostics.select do |diag|
+                  diag.location or raise
+                  Pathname(diag.location.buffer.name) == path &&
+                    (diag.is_a?(Diagnostic::Signature::SyntaxError) || diag.is_a?(Diagnostic::Signature::UnexpectedError))
+                end
               end
 
             when SignatureService::AncestorErrorStatus
+              source = service.status.files[path]
               diagnostics = service.status.diagnostics.select do |diag|
                 diag.location or raise
                 Pathname(diag.location.buffer.name) == path
               end
 
             when SignatureService::LoadedStatus
-              validator = Signature::Validator.new(checker: service.current_subtyping || raise)
-              type_names = service.type_names(paths: Set[path], env: service.latest_env).to_set
+              # The content given is validated as it is, with the environment as it is: the declarations of the file in
+              # the environment may be older, in their text, than the content
+              source =
+                if content
+                  service.resolve_source(path, content)
+                else
+                  service.latest_source(path)
+                end
 
-              unless type_names.empty?
-                Steep.measure2 "Validating #{type_names.size} types" do |sampler|
-                  type_names.each do |type_name|
-                    sampler.sample(type_name.to_s) do
-                      case
-                      when type_name.class?
-                        validator.validate_one_class(type_name)
-                      when type_name.interface?
-                        validator.validate_one_interface(type_name)
-                      when type_name.alias?
-                        validator.validate_one_alias(type_name)
-                      end
+              case source
+              when RBS::Source::RBS, RBS::Source::Ruby
+                validator = Signature::Validator.new(checker: service.current_subtyping || raise)
+
+                Steep.measure "Validating #{path}" do
+                  validator.validate_source(source)
+                end
+
+                # Reports each error at its locations in the file, including the related locations
+                #
+                # The primary location of an error may be in a file that doesn't declare the validated type, like a method
+                # imported from an interface, and the validation of the file doesn't find the error.
+                #
+                diagnostics = validator.each_error.flat_map do |error|
+                  location = error.location or raise
+                  [location, *error.related_locations].filter_map do |loc|
+                    if Pathname(loc.buffer.name) == path
+                      error.relocate(loc)
                     end
                   end
                 end
-              end
-
-              const_decls = service.const_decls(paths: Set[path], env: service.latest_env)
-              unless const_decls.empty?
-                Steep.measure2 "Validating #{const_decls.size} constants" do |sampler|
-                  const_decls.each do |name, entry|
-                    sampler.sample(name.to_s) do
-                      validator.validate_one_constant(name, entry)
-                    end
-                  end
-                end
-              end
-
-              global_decls = service.global_decls(paths: Set[path])
-              unless global_decls.empty?
-                Steep.measure2 "Validating #{global_decls.size} globals" do |sampler|
-                  global_decls.each do |name, entry|
-                    sampler.sample(name.to_s) do
-                      validator.validate_one_global(name, entry)
-                    end
-                  end
-                end
-              end
-
-              diagnostics = validator.each_error.select do |error|
-                error.location or raise
-                Pathname(error.location.buffer.name) == path
+              else
+                diagnostics = parsing_error_diagnostics(source)
               end
             end
 
-            source = service.status.files[path]
             if source.is_a?(RBS::Source::Ruby)
               source.diagnostics.each do |d|
                 diagnostic = Diagnostic::Signature::InlineDiagnostic.new(d)
@@ -252,6 +246,17 @@ module Steep
 
             signature_validation_diagnostics.fetch(target.name)[path] = diagnostics
           end
+        end
+      end
+
+      def parsing_error_diagnostics(source)
+        case source
+        when RBS::ParsingError
+          [Diagnostic::Signature.from_rbs_error(source, factory: _ = nil)]
+        when Diagnostic::Signature::Base
+          [source]
+        else
+          []
         end
       end
 
@@ -266,9 +271,11 @@ module Steep
             if subtyping
               text = source_files.fetch(path).content
               file = type_check_file(target: target, subtyping: subtyping, path: path, text: text) { signature_service.latest_constant_resolver }
-              source_files[path] = file
 
-              file.diagnostics
+              # Keep the content only: the diagnostics and the Typing go to the master through the worker, and are dropped with the file
+              source_files[path] = SourceFile.no_data(path: path, content: file.content)
+
+              file
             else
               # Signature loading failed. If the errors originate from library RBS files,
               # they won't be reported by validate_signature (which filters by user file path).
@@ -287,9 +294,10 @@ module Steep
                   buffer = RBS::Buffer.new(name: path, content: text)
                   location = RBS::Location.new(buffer: buffer, start_pos: 0, end_pos: text.size)
 
-                  library_errors.map do |error|
+                  errors = library_errors.map do |error|
                     Diagnostic::Ruby::LibraryRBSError.new(error: error, location: location)
                   end
+                  SourceFile.with_diagnostics(path: path, content: text, diagnostics: errors)
                 end
               end
             end
@@ -299,6 +307,7 @@ module Steep
 
       def update_signature(changes:)
         Steep.logger.tagged "#update_signature" do
+          resolved_paths = {} #: Hash[Symbol, Set[Pathname]]
           signature_targets = {} #: Hash[Pathname, Project::Target]
           changes.each do |path, changes|
             if target = project.target_for_signature_path(path) || project.target_for_inline_source_path(path)
@@ -315,11 +324,32 @@ module Steep
               end
 
               unless target_changes.empty?
-                signature_services.fetch(target.name).update(target_changes)
+                service = signature_services.fetch(target.name)
+
+                if service.files.empty? && target != base_target
+                  derived = signature_services.fetch(base_target.name).derive(
+                    library_paths: service.env_rbs_paths,
+                    changes: target_changes,
+                    implicitly_returns_nil: target.implicitly_returns_nil
+                  )
+                end
+
+                if derived
+                  signature_services[target.name] = derived
+                else
+                  paths = service.update(target_changes)
+                  resolved_paths[target.name] = paths unless paths.empty?
+                end
               end
             end
           end
+
+          resolved_paths
         end
+      end
+
+      def base_target
+        project.targets.first or raise "No targets"
       end
 
       def update_sources(changes:)
@@ -400,6 +430,8 @@ module Steep
           method_context: nil,
           break_context: nil,
           self_type: instance_type,
+          instance_type: instance_type,
+          class_type: module_type,
           type_env: type_env,
           call_context: TypeInference::MethodCall::TopLevelContext.new,
           variable_context: TypeInference::Context::TypeVariableContext.empty

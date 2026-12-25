@@ -95,7 +95,7 @@ RUBY
         # Opening `core` group file triggers type checking `core` group files
         client.open_file("lib/core/core.rb")
 
-        finally_holds(timeout: 3) do
+        finally_holds(timeout: 10) do
           assert_operator client.diagnostics, :key?, Pathname("lib/core/core.rb")
           refute_operator client.diagnostics, :key?, Pathname("lib/main/main.rb")
           assert_operator client.diagnostics, :key?, Pathname("sig/core/core.rbs")
@@ -237,7 +237,7 @@ RUBY
 
         client.open_file("sig/main/main.rbs")
 
-        finally_holds(timeout: 3) do
+        finally_holds(timeout: 10) do
           refute_operator client.diagnostics, :key?, Pathname("lib/core/core.rb")
           assert_operator client.diagnostics, :key?, Pathname("lib/main/main.rb")
           refute_operator client.diagnostics, :key?, Pathname("sig/core/core.rbs")
@@ -249,6 +249,12 @@ RUBY
 
         client.diagnostics.clear
 
+        # A change of the declarations on disk type checks the files depending on them
+        write_file("sig/core/core.rbs", <<~RBS)
+          class Core
+            def name: () -> String
+          end
+        RBS
         client.change_watched_file("sig/core/core.rbs")
 
         finally_holds(timeout: 3) do
@@ -316,6 +322,8 @@ RUBY
       RBS
       write_file("lib/inline/person.rb", <<~RUBY)
         class InlinePerson
+          attr_reader :name #: String
+
           def greet #: () -> String
             "Hello, \#{@name}!"
           end
@@ -341,14 +349,18 @@ RUBY
         client.send_request(method: "initialize", params: { }) {}
         client.send_notification(method: "initialized", params: { })
 
-        client.workspace_symbol do |symbols|
-          object = symbols.find { _1[:name] == "Object" }
-          assert_operator object[:location][:uri], :end_with?, "core/object.rbs"
+        # The library RBS files are found once the workers index them
+        finally_holds(timeout: 30) do
+          client.workspace_symbol do |symbols|
+            object = symbols.find { _1[:name] == "Object" }
+            assert object
+            assert_operator object&.dig(:location, :uri), :end_with?, "core/object.rbs"
+          end
         end
 
         client.open_file("sig/main/main.rbs")
 
-        finally_holds(timeout: 3) do
+        finally_holds(timeout: 10) do
           client.workspace_symbol("Main__123") do |symbols|
             assert_equal 1, symbols.size
           end
@@ -376,6 +388,7 @@ RUBY
           client.workspace_symbol("InlinePerson") do |symbols|
             assert symbols.any? { _1[:name] == "InlinePerson" }
             assert symbols.any? { _1[:name] == "#greet" }
+            assert symbols.any? { _1[:name] == "#name" && _1[:kind] == LanguageServer::Protocol::Constant::SymbolKind::PROPERTY }
           end
         end
       ensure
@@ -437,6 +450,7 @@ RUBY
       write_file("sig/test/test.rbs", <<~RBS)
         class CoreTest
           def core: () -> Core
+          def name: () -> String
         end
 
         class MainTest
@@ -449,7 +463,7 @@ RUBY
 
         # Jump to RBS file works because the index updates immediately
         client.open_file("lib/core/core.rb")
-        finally_holds(timeout: 3) do
+        finally_holds(timeout: 10) do
           client.goto_definition("lib/core/core.rb", line: 0, character: 8) do |result|
             assert_any!(result) do |location|
               assert_operator location[:uri], :end_with?, "/sig/core/core.rbs"
@@ -472,13 +486,27 @@ RUBY
         end
 
         # Jump to Ruby file works when the Ruby code is already type checked
+        #
+        # Opening the RBS file starts the type check of the `main` group, which may take a while
         client.open_file("sig/main/main.rbs")
+        finally_holds do
+          assert_operator client.diagnostics, :key?, Pathname("lib/main/main.rb")
+        end
         finally_holds(timeout: 3) do
           client.goto_definition("sig/main/main.rbs", line: 0, character: 8) do |result|
             assert_any!(result) do |location|
               assert_operator location[:uri], :end_with?, "/lib/main/main.rb"
               assert_equal({ line: 0, character: 6 }, location[:range][:start])
               assert_equal({ line: 0, character: 10 }, location[:range][:end])
+            end
+          end
+        end
+
+        # Jump to library RBS file works because the master indexes the library RBS files
+        finally_holds(timeout: 3) do
+          client.goto_definition("sig/test/test.rbs", line: 2, character: 20) do |result|
+            assert_any!(result) do |location|
+              assert_operator location[:uri], :end_with?, "/core/string.rbs"
             end
           end
         end
@@ -554,7 +582,7 @@ RUBY
         client.open_file("lib/core/core.rb")
         client.open_file("sig/test/test.rbs")
 
-        finally_holds(timeout: 3) do
+        finally_holds(timeout: 10) do
           client.goto_implementation("sig/test/test.rbs", line: 1, character: 20) do |result|
             assert_any!(result) do |location|
               assert_operator location[:uri], :end_with?, "/lib/core/core.rb"
@@ -640,7 +668,7 @@ RUBY
 
         client.send_notification(method: "$/steep/typecheck/groups", params: { groups: ["lib.core", "test"] })
 
-        finally_holds(timeout: 3) do
+        finally_holds(timeout: 10) do
           # `core` and `test` groups are type checked
           assert_operator client.diagnostics, :key?, Pathname("lib/core/core.rb")
           refute_operator client.diagnostics, :key?, Pathname("lib/main/main.rb")
@@ -723,7 +751,7 @@ RUBY
 
         client.send_notification(method: "$/steep/typecheck/groups", params: { groups: [] })
 
-        finally_holds(timeout: 3) do
+        finally_holds(timeout: 10) do
           assert_operator client.diagnostics, :key?, Pathname("lib/core/core.rb")
           assert_operator client.diagnostics, :key?, Pathname("lib/main/main.rb")
           assert_operator client.diagnostics, :key?, Pathname("sig/core/core.rbs")

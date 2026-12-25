@@ -20,6 +20,14 @@ class TypeCheckWorkerTest < Minitest::Test
     @dirs ||= []
   end
 
+  # Returns the wire entries as `[name, kind (or role without kind), start_line, start_character, end_line, end_character]`
+  def summarize_entries(entries) #: Array[Array[untyped]]
+    entries.map do |wire|
+      entry = Server::TypeCheckDatabase::Entry.from_wire(wire)
+      [entry.name, entry.kind || entry.role, entry.start_line, entry.start_character, entry.end_line, entry.end_character]
+    end
+  end
+
   # @rbs (Server::TypeCheckWorker) { (Thread) -> void } -> void
   def run_worker(worker)
     t = Thread.new do
@@ -35,27 +43,7 @@ class TypeCheckWorkerTest < Minitest::Test
     writer_pipe[1].close
   end
 
-  def shutdown!
-    master_writer.write(
-      id: -123,
-      method: :shutdown,
-      params: nil
-    )
-
-    master_reader do |response|
-      break if response[:id] == -123
-    end
-
-    master_writer.write(
-      method: :exit
-    )
-  end
-
-  def assignment
-    @assignment ||= Services::PathAssignment.all
-  end
-
-  def test_worker_shutdown
+  def test_worker_exit
     in_tmpdir do
       with_master_read_queue do |master_read_queue|
         project = Project.new(steepfile_path: current_dir + "Steepfile")
@@ -69,21 +57,10 @@ class TypeCheckWorkerTest < Minitest::Test
         run_worker(
           Server::TypeCheckWorker.new(
             project: project,
-            assignment: assignment,
-            commandline_args: [],
             reader: worker_reader,
             writer: worker_writer)
         ) do |worker|
-          master_writer.write(
-            id: 123,
-            method: :shutdown,
-            params: nil
-          )
-
-          while response = master_read_queue.pop
-            break if response[:id] == 123
-          end
-
+          # The worker stops at `exit`, without a `shutdown` request
           master_writer.write(
             method: :exit
           )
@@ -105,8 +82,6 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
@@ -125,7 +100,7 @@ class TypeCheckWorkerTest < Minitest::Test
     end
   end
 
-  def test_handle_request_document_did_change
+  def test_handle_request_file_load
     in_tmpdir do
       with_master_read_queue do
         project = Project.new(steepfile_path: current_dir + "Steepfile")
@@ -138,29 +113,16 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
 
         worker.handle_request(
           {
-            method: "textDocument/didChange",
-            params: LSP::DidChangeTextDocumentParams.new(
-              text_document: LSP::VersionedTextDocumentIdentifier.new(
-                version: 1,
-                uri: "#{file_scheme}#{current_dir}/lib/hello.rb"
-              ).to_hash,
-              content_changes: [
-                LSP::TextDocumentContentChangeEvent.new(
-                  text: <<~RUBY
-                    class Foo
-                    end
-                  RUBY
-                ).to_hash
-              ]
-            ).to_hash
+            method: FileLoad::METHOD,
+            params: {
+              content: { "lib/hello.rb" => "class Foo\nend\n" }
+            }
           }
         )
 
@@ -173,7 +135,7 @@ class TypeCheckWorkerTest < Minitest::Test
     end
   end
 
-  def test_handle_request_typecheck_start
+  def test_handle_request_typecheck_file
     in_tmpdir do
       with_master_read_queue do
         project = Project.new(steepfile_path: current_dir + "Steepfile")
@@ -186,99 +148,61 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
 
+        # A request with the content of the file buffers the content and enqueues the job
         worker.handle_request(
           {
-            method: TypeCheck__Start::METHOD,
+            id: "request-1",
+            method: TypeCheck__File::METHOD,
             params: {
               guid: "guid1",
-              priority_uris: ["#{file_scheme}#{current_dir}/lib/hello.rb"],
-              signature_uris: [["lib", "#{file_scheme}#{current_dir}/sig/hello.rbs"]],
-              code_uris: [["lib", "#{file_scheme}#{current_dir}/lib/hello.rb"]],
-              library_uris: [["lib", "#{file_scheme}#{RBS::EnvironmentLoader::DEFAULT_CORE_ROOT + "object.rbs"}"]],
-              inline_uris: []
+              kind: "code",
+              target: "lib",
+              uri: "#{file_scheme}#{current_dir}/lib/hello.rb",
+              content: "class Foo\nend\n"
             }
+          }
+        )
+        # The content of an RBS file goes to the job, and is not buffered
+        worker.handle_request(
+          {
+            id: "request-2",
+            method: TypeCheck__File::METHOD,
+            params: { guid: "guid1", kind: "signature", target: "lib", uri: "#{file_scheme}#{current_dir}/sig/hello.rbs", content: "class Hello\nend\n" }
+          }
+        )
+        worker.handle_request(
+          {
+            id: "request-3",
+            method: TypeCheck__File::METHOD,
+            params: { guid: "guid1", kind: "library", target: "lib", uri: "#{file_scheme}#{RBS::EnvironmentLoader::DEFAULT_CORE_ROOT + "object.rbs"}", content: nil }
           }
         )
 
         jobs = flush_queue(worker.queue)
-        assert_equal 4, jobs.size
-
-        assert_equal "guid1", worker.current_type_check_guid
+        assert_equal 3, jobs.size
 
         jobs[0].tap do |job|
-          assert_instance_of TypeCheckWorker::StartTypeCheckJob, job
-          assert_equal "guid1", job.guid
+          assert_instance_of TypeCheckWorker::TypeCheckCodeJob, job
+          assert_equal "request-1", job.id
+          assert_equal current_dir + "lib/hello.rb", job.path
         end
-
-        assert_any!(jobs) do |job|
+        jobs[1].tap do |job|
           assert_instance_of TypeCheckWorker::ValidateAppSignatureJob, job
-          assert_equal "guid1", job.guid
+          assert_equal "request-2", job.id
           assert_equal current_dir + "sig/hello.rbs", job.path
+          assert_equal "class Hello\nend\n", job.content
         end
-
-        assert_any!(jobs) do |job|
+        jobs[2].tap do |job|
           assert_instance_of TypeCheckWorker::ValidateLibrarySignatureJob, job
-          assert_equal "guid1", job.guid
+          assert_equal "request-3", job.id
           assert_equal RBS::EnvironmentLoader::DEFAULT_CORE_ROOT + "object.rbs", job.path
         end
 
-        assert_any!(jobs) do |job|
-          assert_instance_of TypeCheckWorker::TypeCheckCodeJob, job
-          assert_equal "guid1", job.guid
-          assert_equal current_dir + "lib/hello.rb", job.path
-        end
-      end
-    end
-  end
-
-  def test_handle_job_start_typecheck
-    in_tmpdir do
-      with_master_read_queue do
-        project = Project.new(steepfile_path: current_dir + "Steepfile")
-        Project::DSL.parse(project, <<~RUBY)
-          target :lib do
-            check "lib"
-            signature "sig"
-          end
-        RUBY
-
-        worker = Server::TypeCheckWorker.new(
-          project: project,
-          assignment: assignment,
-          commandline_args: [],
-          reader: worker_reader,
-          writer: worker_writer
-        )
-
-        changes = {}
-        changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
-          Hello.new.world(10)
-        RUBY
-        changes[Pathname("sig/hello.rbs")] = [Services::ContentChange.string(<<~RBS)]
-          class Hello
-            def world: () -> void
-          end
-        RBS
-
-        job = TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes)
-
-        # StartTypeCheckJob applies buffered changes to TypeCheckService
-        worker.handle_job(job)
-
-        assert_equal <<~RUBY, worker.service.source_files[Pathname("lib/hello.rb")].content
-          Hello.new.world(10)
-        RUBY
-        assert_equal <<~RBS, worker.service.signature_services[:lib].files[Pathname("sig/hello.rbs")].content
-          class Hello
-            def world: () -> void
-          end
-        RBS
+        assert_equal({ Pathname("lib/hello.rb") => [Services::ContentChange.string("class Foo\nend\n")] }, worker.pop_buffer)
       end
     end
   end
@@ -296,13 +220,9 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
-
-        worker.instance_variable_set(:@current_type_check_guid, "guid")
 
         {}.tap do |changes|
           changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
@@ -313,63 +233,43 @@ class TypeCheckWorkerTest < Minitest::Test
               def world: () -> void
             end
           RBS
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
+          worker.push_buffer { |buffer| buffer.merge!(changes) }
         end
 
-        job = TypeCheckWorker::ValidateAppSignatureJob.new(guid: "guid", path: current_dir + "sig/hello.rbs", target: project.targets[0])
+        job = TypeCheckWorker::ValidateAppSignatureJob.new(id: "guid", path: current_dir + "sig/hello.rbs", target: project.targets[0])
         worker.handle_job(job)
 
         master_read_queue.pop.tap do |message|
-          assert_equal TypeCheck__Progress::METHOD, message[:method]
-          assert_equal "guid", message[:params][:guid]
-          assert_equal (current_dir + "sig/hello.rbs").to_s, message[:params][:path]
-          assert_empty message[:params][:diagnostics]
+          assert_equal "guid", message[:id]
+          assert_empty message[:result][:signature][:diagnostics]
         end
-      end
-    end
-  end
 
-  def test_handle_job_validate_app_signature_skip
-    in_tmpdir do
-      with_master_read_queue do |master_read_queue|
-        project = Project.new(steepfile_path: current_dir + "Steepfile")
-        Project::DSL.parse(project, <<~RUBY)
-          target :lib do
-            check "lib"
-            signature "sig"
+        # A job with a content validates the content, without updating the environments
+        content = <<~RBS
+          # Hello
+          class Hello
+            def world: () -> Strin
           end
-        RUBY
-
-        worker = Server::TypeCheckWorker.new(
-          project: project,
-          assignment: assignment,
-          commandline_args: [],
-          reader: worker_reader,
-          writer: worker_writer
-        )
-
-        worker.instance_variable_set(:@current_type_check_guid, nil)
-
-        {}.tap do |changes|
-          changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
-            Hello.new.world(10)
-          RUBY
-          changes[Pathname("sig/hello.rbs")] = [Services::ContentChange.string(<<~RBS)]
-            class Hello
-              def world: () -> void
-            end
-          RBS
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
-        end
-
-        job = TypeCheckWorker::ValidateAppSignatureJob.new(guid: "guid", path: current_dir + "sig/hello.rbs")
+        RBS
+        job = TypeCheckWorker::ValidateAppSignatureJob.new(id: "guid2", path: current_dir + "sig/hello.rbs", target: project.targets[0], content: content)
         worker.handle_job(job)
 
-        # handle_job doesn't write anything because the #current_type_check_guid is different.
-        worker.writer.write({ method: "sentinel"})
+        master_read_queue.pop.tap do |message|
+          assert_equal "guid2", message[:id]
+          assert_equal ["RBS::UnknownTypeName"], message[:result][:signature][:diagnostics].map { _1[:code] }
+          assert_equal 2, message[:result][:signature][:diagnostics][0][:range][:start][:line]
+        end
 
-        master_read_queue.deq.tap do |message|
-          assert_equal "sentinel", message[:method]
+        signature_service = worker.service.signature_services.fetch(:lib)
+        assert_equal "class Hello\n  def world: () -> void\nend\n", signature_service.files.fetch(Pathname("sig/hello.rbs")).content
+
+        # A content that cannot be parsed reports the syntax error
+        job = TypeCheckWorker::ValidateAppSignatureJob.new(id: "guid3", path: current_dir + "sig/hello.rbs", target: project.targets[0], content: "class Hello\n  def\nend\n")
+        worker.handle_job(job)
+
+        master_read_queue.pop.tap do |message|
+          assert_equal "guid3", message[:id]
+          assert_equal ["RBS::SyntaxError"], message[:result][:signature][:diagnostics].map { _1[:code] }
         end
       end
     end
@@ -388,13 +288,9 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
-
-        worker.instance_variable_set(:@current_type_check_guid, "guid")
 
         {}.tap do |changes|
           changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
@@ -405,69 +301,19 @@ class TypeCheckWorkerTest < Minitest::Test
               def world: () -> void
             end
           RBS
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
+          worker.push_buffer { |buffer| buffer.merge!(changes) }
         end
 
         job = TypeCheckWorker::ValidateLibrarySignatureJob.new(
-          guid: "guid",
+          id: "guid",
           path: RBS::EnvironmentLoader::DEFAULT_CORE_ROOT + "object.rbs",
           target: project.targets[0]
         )
         worker.handle_job(job)
 
         master_read_queue.deq.tap do |message|
-          assert_equal TypeCheck__Progress::METHOD, message[:method]
-          assert_equal "guid", message[:params][:guid]
-          assert_equal (RBS::EnvironmentLoader::DEFAULT_CORE_ROOT + "object.rbs").to_s, message[:params][:path]
-          assert_empty message[:params][:diagnostics]
-        end
-      end
-    end
-  end
-
-  def test_handle_job_validate_lib_signature_skip
-    in_tmpdir do
-      with_master_read_queue do |master_read_queue|
-        project = Project.new(steepfile_path: current_dir + "Steepfile")
-        Project::DSL.parse(project, <<~RUBY)
-          target :lib do
-            check "lib"
-            signature "sig"
-          end
-        RUBY
-
-        worker = Server::TypeCheckWorker.new(
-          project: project,
-          assignment: assignment,
-          commandline_args: [],
-          reader: worker_reader,
-          writer: worker_writer
-        )
-
-        worker.instance_variable_set(:@current_type_check_guid, nil)
-
-        {}.tap do |changes|
-          changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
-            Hello.new.world(10)
-          RUBY
-          changes[Pathname("sig/hello.rbs")] = [Services::ContentChange.string(<<~RBS)]
-            class Hello
-              def world: () -> void
-            end
-          RBS
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
-        end
-
-        job = TypeCheckWorker::ValidateLibrarySignatureJob.new(
-          guid: "guid",
-          path: RBS::EnvironmentLoader::DEFAULT_CORE_ROOT + "object.rbs"
-        )
-        worker.handle_job(job)
-
-        # handle_job doesn't write anything because the #current_type_check_guid is different.
-        worker.writer.write({ method: "sentinel"})
-        master_read_queue.deq.tap do |message|
-          assert_equal "sentinel", message[:method]
+          assert_equal "guid", message[:id]
+          assert_empty message[:result][:signature][:diagnostics]
         end
       end
     end
@@ -486,13 +332,9 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
-
-        worker.instance_variable_set(:@current_type_check_guid, "guid")
 
         {}.tap do |changes|
           changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
@@ -503,17 +345,78 @@ class TypeCheckWorkerTest < Minitest::Test
               def world: () -> void
             end
           RUBY
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
+          worker.push_buffer { |buffer| buffer.merge!(changes) }
         end
 
-        job = TypeCheckWorker::TypeCheckCodeJob.new(guid: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
+        job = TypeCheckWorker::TypeCheckCodeJob.new(id: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
         worker.handle_job(job)
 
         master_read_queue.pop.tap do |message|
-          assert_equal TypeCheck__Progress::METHOD, message[:method]
-          assert_equal "guid", message[:params][:guid]
-          assert_equal (current_dir + "lib/hello.rb").to_s, message[:params][:path]
-          assert_equal 1, message[:params][:diagnostics].size
+          assert_equal "guid", message[:id]
+          assert_equal 1, message[:result][:source][:diagnostics].size
+        end
+      end
+    end
+  end
+
+  def test_handle_job_typecheck_code_entries
+    in_tmpdir do
+      with_master_read_queue do |master_read_queue|
+        project = Project.new(steepfile_path: current_dir + "Steepfile")
+        Project::DSL.parse(project, <<~RUBY)
+          target :lib do
+            check "lib"
+            signature "sig"
+          end
+        RUBY
+
+        worker = Server::TypeCheckWorker.new(
+          project: project,
+          reader: worker_reader,
+          writer: worker_writer
+        )
+
+        {}.tap do |changes|
+          changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
+            class Hello
+              def world
+              end
+            end
+
+            Hello.new.world()
+          RUBY
+          changes[Pathname("sig/hello.rbs")] = [Services::ContentChange.string(<<~RUBY)]
+            class Hello
+              def world: () -> void
+            end
+          RUBY
+          worker.push_buffer { |buffer| buffer.merge!(changes) }
+        end
+
+        job = TypeCheckWorker::TypeCheckCodeJob.new(id: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
+        worker.handle_job(job)
+
+        master_read_queue.pop.tap do |message|
+          assert_equal "guid", message[:id]
+
+          entries = message[:result][:source][:entries]
+
+          # Constant definition and reference of ::Hello
+          assert_includes entries, ["::Hello", 0, 0, 6, 0, 11, 0, 0, 3, 3]
+          assert_includes entries, ["::Hello", 1, 5, 0, 5, 5]
+
+          # Method definition and reference of ::Hello#world
+          assert_includes entries, ["::Hello#world", 0, 1, 6, 1, 11, 1, 2, 2, 5]
+          assert_includes entries, ["::Hello#world", 1, 5, 10, 5, 15]
+
+          # The reference of `.new` points at the selector
+          assert(entries.any? {|_, role, line, character, _, _| role == 1 && line == 5 && character == 6 })
+
+          # The method calls are counted for `$/steep/stats`
+          assert_equal({ typed_calls: 2, untyped_calls: 0, error_calls: 0 }, message[:result][:source][:stats])
+
+          # The worker keeps the content of the file only
+          assert_nil worker.service.source_files[Pathname("lib/hello.rb")].typing
         end
       end
     end
@@ -540,13 +443,9 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
-
-        worker.instance_variable_set(:@current_type_check_guid, "guid")
 
         {}.tap do |changes|
           changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
@@ -559,71 +458,24 @@ class TypeCheckWorkerTest < Minitest::Test
               def world: () -> void
             end
           RBS
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
+          worker.push_buffer { |buffer| buffer.merge!(changes) }
         end
 
-        job = TypeCheckWorker::TypeCheckCodeJob.new(guid: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
+        job = TypeCheckWorker::TypeCheckCodeJob.new(id: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
         worker.handle_job(job)
 
         master_read_queue.pop.tap do |message|
-          assert_equal TypeCheck__Progress::METHOD, message[:method]
-          assert_equal "guid", message[:params][:guid]
-          assert_equal (current_dir + "lib/hello.rb").to_s, message[:params][:path]
+          assert_equal "guid", message[:id]
 
-          assert_any!(message[:params][:diagnostics], size: 2) do |diagnostic|
+          assert_any!(message[:result][:source][:diagnostics], size: 2) do |diagnostic|
             assert_equal "Ruby::UnexpectedPositionalArgument", diagnostic[:code]
             assert_equal 1, diagnostic[:severity]
           end
 
-          assert_any!(message[:params][:diagnostics], size: 2) do |diagnostic|
+          assert_any!(message[:result][:source][:diagnostics], size: 2) do |diagnostic|
             assert_equal "Ruby::UnknownConstant", diagnostic[:code]
             assert_equal 3, diagnostic[:severity]
           end
-        end
-      end
-    end
-  end
-
-  def test_handle_job_typecheck_skip
-    in_tmpdir do
-      with_master_read_queue do |master_read_queue|
-        project = Project.new(steepfile_path: current_dir + "Steepfile")
-        Project::DSL.parse(project, <<~RUBY)
-          target :lib do
-            check "lib"
-            signature "sig"
-          end
-        RUBY
-
-        worker = Server::TypeCheckWorker.new(
-          project: project,
-          assignment: assignment,
-          commandline_args: [],
-          reader: worker_reader,
-          writer: worker_writer
-        )
-
-        worker.instance_variable_set(:@current_type_check_guid, nil)
-
-        {}.tap do |changes|
-          changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
-            Hello.new.world(10)
-          RUBY
-          changes[Pathname("sig/hello.rbs")] = [Services::ContentChange.string(<<~RBS)]
-            class Hello
-              def world: () -> void
-            end
-          RBS
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
-        end
-
-        job = TypeCheckWorker::TypeCheckCodeJob.new(guid: "guid", path: current_dir + "lib/hello.rb")
-        worker.handle_job(job)
-
-        # handle_job doesn't write anything because the #current_type_check_guid is different.
-        worker.writer.write({ method: "sentinel"})
-        master_read_queue.deq.tap do |message|
-          assert_equal "sentinel", message[:method]
         end
       end
     end
@@ -642,13 +494,9 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
-
-        worker.instance_variable_set(:@current_type_check_guid, "guid")
 
         {}.tap do |changes|
           changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
@@ -660,17 +508,15 @@ class TypeCheckWorkerTest < Minitest::Test
             end
             Hello.new.world(10)
           RUBY
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
+          worker.push_buffer { |buffer| buffer.merge!(changes) }
         end
 
-        job = TypeCheckWorker::TypeCheckInlineCodeJob.new(guid: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
+        job = TypeCheckWorker::TypeCheckInlineCodeJob.new(id: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
         worker.handle_job(job)
 
         master_read_queue.pop.tap do |message|
-          assert_equal TypeCheck__Progress::METHOD, message[:method]
-          assert_equal "guid", message[:params][:guid]
-          assert_equal (current_dir + "lib/hello.rb").to_s, message[:params][:path]
-          assert_equal 0, message[:params][:diagnostics].size
+          assert_equal "guid", message[:id]
+          assert_equal 0, message[:result][:source][:diagnostics].size
         end
       end
     end
@@ -689,13 +535,9 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
-
-        worker.instance_variable_set(:@current_type_check_guid, "guid")
 
         {}.tap do |changes|
           changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
@@ -707,18 +549,16 @@ class TypeCheckWorkerTest < Minitest::Test
             end
             Hello.new.world("10")
           RUBY
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
+          worker.push_buffer { |buffer| buffer.merge!(changes) }
         end
 
-        job = TypeCheckWorker::TypeCheckInlineCodeJob.new(guid: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
+        job = TypeCheckWorker::TypeCheckInlineCodeJob.new(id: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
         worker.handle_job(job)
 
         master_read_queue.pop.tap do |message|
-          assert_equal TypeCheck__Progress::METHOD, message[:method]
-          assert_equal "guid", message[:params][:guid]
-          assert_equal (current_dir + "lib/hello.rb").to_s, message[:params][:path]
-          assert_equal 1, message[:params][:diagnostics].size
-          assert_equal "Ruby::ArgumentTypeMismatch", message[:params][:diagnostics][0][:code]
+          assert_equal "guid", message[:id]
+          assert_equal 1, message[:result][:source][:diagnostics].size
+          assert_equal "Ruby::ArgumentTypeMismatch", message[:result][:source][:diagnostics][0][:code]
         end
       end
     end
@@ -737,13 +577,9 @@ class TypeCheckWorkerTest < Minitest::Test
 
         worker = Server::TypeCheckWorker.new(
           project: project,
-          assignment: assignment,
-          commandline_args: [],
           reader: worker_reader,
           writer: worker_writer
         )
-
-        worker.instance_variable_set(:@current_type_check_guid, "guid")
 
         {}.tap do |changes|
           changes[Pathname("lib/hello.rb")] = [Services::ContentChange.string(<<~RUBY)]
@@ -755,169 +591,17 @@ class TypeCheckWorkerTest < Minitest::Test
             end
             Hello.new.world(10)
           RUBY
-          worker.handle_job(TypeCheckWorker::StartTypeCheckJob.new(guid: "guid", changes: changes))
+          worker.push_buffer { |buffer| buffer.merge!(changes) }
         end
 
-        job = TypeCheckWorker::TypeCheckInlineCodeJob.new(guid: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
+        job = TypeCheckWorker::TypeCheckInlineCodeJob.new(id: "guid", path: current_dir + "lib/hello.rb", target: project.targets[0])
         worker.handle_job(job)
 
         master_read_queue.pop.tap do |message|
-          assert_equal TypeCheck__Progress::METHOD, message[:method]
-          assert_equal "guid", message[:params][:guid]
-          assert_equal (current_dir + "lib/hello.rb").to_s, message[:params][:path]
-          assert_equal 1, message[:params][:diagnostics].size
-          pp message[:params][:diagnostics][0]
-          assert_equal "RBS::InlineDiagnostic", message[:params][:diagnostics][0][:code]
-        end
-      end
-    end
-  end
-
-
-  def test_job_workspace_symbol
-    in_tmpdir do
-      project = Project.new(steepfile_path: current_dir + "Steepfile")
-      Project::DSL.parse(project, <<EOF)
-target :lib do
-  check "lib"
-  signature "sig"
-end
-EOF
-
-      worker = Server::TypeCheckWorker.new(
-        project: project,
-        assignment: assignment,
-        commandline_args: [],
-        reader: worker_reader,
-        writer: worker_writer
-      )
-
-      worker.service.update(changes: {
-        Pathname("sig/foo.rbs") => [ContentChange.string(<<RBS)]
-class NewClassName
-  def new_class_method: () -> void
-end
-RBS
-      }) {}
-
-      symbols = worker.workspace_symbol_result("")
-
-      symbols.find {|symbol| symbol.name == "NewClassName" }.tap do |symbol|
-        assert_equal "#{file_scheme}#{current_dir}/sig/foo.rbs", symbol.location[:uri].to_s
-        assert_equal "", symbol.container_name
-      end
-
-      symbols.find {|symbol| symbol.name == "#new_class_method" }.tap do |symbol|
-        assert_equal "#{file_scheme}#{current_dir}/sig/foo.rbs", symbol.location[:uri].to_s
-        assert_equal "NewClassName", symbol.container_name
-      end
-    end
-  end
-
-  def test_job_stats
-    in_tmpdir do
-      project = Project.new(steepfile_path: current_dir + "Steepfile")
-      Project::DSL.parse(project, <<RUBY)
-target :lib do
-  check "lib"
-  signature "sig"
-end
-RUBY
-
-      worker = Server::TypeCheckWorker.new(
-        project: project,
-        assignment: assignment,
-        commandline_args: [],
-        reader: worker_reader,
-        writer: worker_writer
-      )
-
-      worker.service.update(changes: {
-        Pathname("lib/hello.rb") => [Services::ContentChange.string(<<~RUBY)],
-          Hello.new.world(10)
-        RUBY
-        Pathname("lib/world.rb") => [Services::ContentChange.string(<<~RUBY)]
-          1+
-        RUBY
-      })
-
-      target = project.targets[0]
-      worker.service.typecheck_source(path: Pathname("lib/hello.rb"), target: target)
-      worker.service.typecheck_source(path: Pathname("lib/world.rb"), target: target)
-
-      result = worker.stats_result()
-
-      result.find {|stat| stat.path == Pathname("lib/hello.rb") }.tap do |stat|
-        assert_instance_of Services::StatsCalculator::SuccessStats, stat
-      end
-      result.find {|stat| stat.path == Pathname("lib/world.rb") }.tap do |stat|
-        assert_instance_of Services::StatsCalculator::ErrorStats, stat
-      end
-    end
-  end
-
-  def test_goto_definition_from_ruby
-    in_tmpdir do
-      project = Project.new(steepfile_path: current_dir + "Steepfile")
-      Project::DSL.parse(project, <<RUBY)
-target :lib do
-  check "lib"
-  signature "sig"
-end
-RUBY
-
-      worker = TypeCheckWorker.new(
-        project: project,
-        assignment: assignment,
-        commandline_args: [],
-        reader: worker_reader,
-        writer: worker_writer
-      )
-
-      worker.service.update(
-        changes: {
-          Pathname("sig/customer.rbs") => [Services::ContentChange.string(<<RBS)],
-class Customer
-  attr_accessor name: String
-end
-RBS
-          Pathname("lib/main.rb") => [Services::ContentChange.string(<<RUBY)],
-customer = Customer.new()
-customer.name = "Soutaro"
-RUBY
-        }
-      )
-
-      TypeCheckWorker::GotoJob.definition(
-        id: Time.now.to_i,
-        params: {
-          textDocument: { uri: "#{file_scheme}#{current_dir}/lib/main.rb" },
-          position: { line: 0, character: 14 }
-        }
-      ).tap do |job|
-        worker.goto(job).tap do |locations|
-          assert_any!(locations, size: 1) do |loc|
-            assert_equal "#{file_scheme}#{current_dir}/sig/customer.rbs", loc[:uri]
-            assert_equal(
-              {
-                start: { line: 0, character: 6 },
-                end: { line: 0, character: 14 }
-              },
-              loc[:range]
-            )
-          end
-        end
-      end
-
-      TypeCheckWorker::GotoJob.implementation(
-        id: Time.now.to_i,
-        params: {
-          textDocument: { uri: "#{file_scheme}#{current_dir}/lib/main.rb" },
-          position: { line: 0, character: 14 }
-        }
-      ).tap do |job|
-        worker.goto(job).tap do |locations|
-          assert_empty locations
+          assert_equal "guid", message[:id]
+          assert_equal 1, message[:result][:signature][:diagnostics].size
+          pp message[:result][:signature][:diagnostics][0]
+          assert_equal "RBS::InlineDiagnostic", message[:result][:signature][:diagnostics][0][:code]
         end
       end
     end

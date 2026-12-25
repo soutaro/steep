@@ -129,16 +129,59 @@ module FactoryHelper
 
   def factory: () -> Steep::AST::Types::Factory
 
+  # Parses a type, keeping the type names as they are written
+  #
+  # The tests write the type names that are not defined in the environment, like `Integer` for `::Integer`.
   def parse_type: (untyped string, ?factory: untyped, ?variables: untyped) -> untyped
 
   # @rbs (String, ?factory: AST::Types::Factory) -> Steep::Source
   def parse_ruby: (String, ?factory: AST::Types::Factory) -> Steep::Source
 
+  # Parses a method type, keeping the type names as they are written
   def parse_method_type: (untyped string, ?factory: untyped, ?variables: untyped) -> untyped
 end
 
 module LSPTestHelper
   LSP: untyped
+
+  # A launcher with the workers given from the beginning, like `SpawnLauncher`, for the tests of the master
+  class WorkersLauncher < Steep::Server::SpawnLauncher
+    # The service `#start` was called with
+    attr_reader started_service: Steep::Services::TypeCheckService?
+
+    # @rbs *workers: Steep::Server::WorkerProcess
+    def initialize: (*Steep::Server::WorkerProcess workers) -> untyped
+
+    # @rbs (Steep::Services::TypeCheckService) -> void
+    def start: (Steep::Services::TypeCheckService) -> void
+
+    # @rbs () -> void
+    def stop: () -> void
+
+    # @rbs () -> bool
+    def stopped?: () -> bool
+  end
+
+  # A launcher that gives the master the workers on `#start`, like `ForkLauncher`, for the tests of the master
+  class ForkedWorkersLauncher < Steep::Server::ForkLauncher
+    # The service `#start` was called with
+    attr_reader started_service: Steep::Services::TypeCheckService?
+
+    # The environments of each target when `#start` was called last, which the workers would be forked with
+    attr_reader started_environments: Hash[Symbol, RBS::Environment]?
+
+    # The number of the generations started
+    attr_reader start_count: Integer
+
+    @workers: Array[Steep::Server::WorkerProcess]
+
+    # @rbs *workers: Steep::Server::WorkerProcess -- the workers given on `#start`, `typecheck_count` at a time
+    # @rbs typecheck_count: Integer
+    def initialize: (*Steep::Server::WorkerProcess workers, ?typecheck_count: Integer) -> untyped
+
+    # @rbs (Steep::Services::TypeCheckService) -> void
+    def start: (Steep::Services::TypeCheckService) -> void
+  end
 
   def reader_pipe: () -> untyped
 
@@ -176,6 +219,11 @@ module TypeConstructionHelper
 
   # @rbs (Subtyping::Check, Source, ?cursor: untyped) { (TypeConstruction, Typing) -> void } -> void
   def with_standard_construction: (Subtyping::Check, Source, ?cursor: untyped) { (TypeConstruction, Typing) -> void } -> void
+
+  # `UntypedReceiver` is skipped here: the tests using these helpers check other diagnostics,
+  # and many of them call methods on `untyped` values only as scaffolding.
+  # @rbs (Typing) -> Array[Diagnostic::Ruby::Base]
+  def typing_errors_except_untyped_receiver: (Typing) -> Array[Diagnostic::Ruby::Base]
 
   def assert_no_error: (untyped typing) -> untyped
 
