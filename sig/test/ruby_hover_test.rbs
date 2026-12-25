@@ -30,6 +30,8 @@ class RubyHoverTest < Minitest::Test
 
   def test_method_call_with_numblock: () -> untyped
 
+  def test_data_define_block: () -> untyped
+
   def test_method_definition: () -> untyped
 
   def test_method_definition_no_signature: () -> untyped

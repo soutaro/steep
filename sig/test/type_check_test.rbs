@@ -261,6 +261,12 @@ class TypeCheckTest < Minitest::Test
 
   def test_data_define_block__initialize_super: () -> untyped
 
+  def test_data_define_block__params: () -> untyped
+
+  def test_data_define_block__outer_local_variable: () -> untyped
+
+  def test_data_define_block__nested_constant: () -> untyped
+
   def test_data_define_block__unassigned: () -> untyped
 
   def test_data_define_block__undeclared_constant: () -> untyped

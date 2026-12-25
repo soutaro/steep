@@ -106,10 +106,6 @@ module Steep
 
     def with_class_constr: [T] (Parser::AST::Node node, untyped new_class_name, untyped super_class_name) { (TypeConstruction) -> T } -> T
 
-    # Type checks `C = Data.define(...) do ... end` and `C = Struct.new(...) do ... end`,
-    # where the block body is type checked as a class definition body of `C`
-    def synthesize_data_struct_class_body: (Parser::AST::Node block_node, RBS::TypeName constant_name, AST::Types::t constant_type) -> Pair
-
     def with_sclass_constr: [A] (Parser::AST::Node node, AST::Types::t `type`) { (TypeConstruction?) -> A } -> A
 
     # Returns one-level _meta_ type from given type
@@ -363,6 +359,16 @@ module Steep
       AST::Types::t type,
       Hash[Symbol?, AST::Types::t]
     ) { (Parser::AST::Node error_mlhs_node, AST::Types::t type) -> void } -> void
+
+    # Returns `true` if the node is `Data.define(...)` or `Struct.new(...)` with a block
+    #
+    def data_struct_definition_block?: (Parser::AST::Node node) -> bool
+
+    # Returns the annotations of the block of `node`
+    #
+    # The result has an `@implements` annotation if the block defines a class, unless the block has the annotation explicitly.
+    #
+    def annotations_of_block: (Parser::AST::Node node) -> AST::Annotation::Collection
 
     # Returns a Pair of
     #

@@ -61,6 +61,12 @@ module Steep
 
     attr_reader method_calls: Hash[Parser::AST::Node, MethodCall::t]
 
+    # The classes the blocks define
+    #
+    # The key is the node of a method call with a block, and the value is the name of the class.
+    #
+    attr_reader block_classes: Hash[Parser::AST::Node, RBS::TypeName]
+
     attr_reader source_index: Index::SourceIndex
 
     def initialize: (source: Source, root_context: Context, ?parent: Typing?, ?parent_last_update: Integer?, ?source_index: Index::SourceIndex?, cursor: Integer?) -> void
@@ -70,6 +76,14 @@ module Steep
     def add_typing: (Parser::AST::Node node, AST::Types::t `type`, top) -> void
 
     def add_call: (Parser::AST::Node node, MethodCall::t call) -> void
+
+    # Records that the block of `node` is the body of the definition of the class
+    #
+    def add_block_class: (Parser::AST::Node node, RBS::TypeName class_name) -> void
+
+    # Returns the name of the class that the block of `node` defines
+    #
+    def block_class_of: (node: Parser::AST::Node) -> RBS::TypeName?
 
     def has_type?: (Parser::AST::Node node) -> bool
 

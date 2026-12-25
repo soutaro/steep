@@ -4313,8 +4313,8 @@ class TypeCheckTest < Minitest::Test
                 line: 2
                 character: 7
             severity: ERROR
-            message: Method `b` is defined in undeclared module
-            code: Ruby::MethodDefinitionInUndeclaredModule
+            message: Method `::Object#b` is not declared in RBS
+            code: Ruby::UndeclaredMethodDefinition
       YAML
     )
   end
@@ -4369,6 +4369,148 @@ class TypeCheckTest < Minitest::Test
             severity: ERROR
             message: Unexpected keyword argument
             code: Ruby::UnexpectedKeywordArgument
+      YAML
+    )
+  end
+
+  def test_data_define_block__params
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class Measure < Data
+            attr_reader amount(): Integer
+
+            def to_s: () -> String
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          Measure = Data.define(:amount) do |klass|
+            klass.name
+
+            def to_s
+              amount.to_s
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
+
+  def test_data_define_block__outer_local_variable
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class Measure < Data
+            attr_reader amount(): Integer
+
+            def to_s: () -> String
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          limit = 10
+
+          Measure = Data.define(:amount) do
+            next if limit + 1 == 3
+
+            define_method(:over?) { limit.foo }
+
+            def to_s
+              amount.to_s
+            end
+          end
+        RUBY
+      },
+      # The body is still a block, that has access to the local variables outside of it and can have `next`
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 6
+                character: 32
+              end:
+                line: 6
+                character: 35
+            severity: ERROR
+            message: Type `::Integer` does not have method `foo`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
+  def test_data_define_block__nested_constant
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class Measure
+          end
+
+          module Shapes
+            class Measure < Data
+              attr_reader amount(): Integer
+
+              def to_s: () -> String
+            end
+          end
+
+          module Others
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          module Shapes
+            Measure = Data.define(:amount) do
+              def to_s = amount.to_s
+            end
+          end
+
+          Shapes::Measure = Data.define(:amount) do
+            def to_s = amount.to_s
+          end
+
+          module Others
+            Measure = Data.define(:amount) do
+              def to_s = amount.to_s
+            end
+          end
+        RUBY
+      },
+      # `Others::Measure` is not declared, and the block doesn't define the methods of `::Measure`
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 12
+                character: 2
+              end:
+                line: 12
+                character: 9
+            severity: ERROR
+            message: 'Cannot find the declaration of constant: `Measure`'
+            code: Ruby::UnknownConstant
+          - range:
+              start:
+                line: 13
+                character: 15
+              end:
+                line: 13
+                character: 21
+            severity: ERROR
+            message: Type `(::Object & ::Others)` does not have method `amount`
+            code: Ruby::NoMethod
       YAML
     )
   end

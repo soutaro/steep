@@ -607,21 +607,6 @@ module Steep
       end
     end
 
-    def synthesize_data_struct_class_body(block_node, constant_name, constant_type)
-      send_node, _, body_node = block_node.children
-
-      type, constr = synthesize(send_node, hint: constant_type)
-
-      constr.with_class_constr(block_node, constant_name, nil) do |constructor|
-        constructor.typing.cursor_context.set_node_context(block_node, constructor.context)
-        constructor.typing.cursor_context.set_body_context(block_node, constructor.context)
-
-        constructor.synthesize(body_node) if body_node
-      end
-
-      constr.add_typing(block_node, type: type)
-    end
-
     def with_sclass_constr(node, type)
       if constr = for_sclass(node, type)
         constr.checker.push_variable_bounds(constr.variable_context.upper_bounds) do
@@ -1701,15 +1686,11 @@ module Steep
 
             value_node = node.children.last #: Parser::AST::Node
 
-            if constant_name && value_node.type == :block &&
-                value_node.children[1].children.empty? &&
-                Source.data_struct_definition_send?(value_node.children[0])
-              # Class definition using `C = Data.define(...) do ... end` or `C = Struct.new(...) do ... end`
-              # The block body is type checked as a class definition body of `C`.
-              value_type, constr = constr.synthesize_data_struct_class_body(value_node, constant_name, constant_type)
-            else
-              value_type, constr = constr.synthesize(value_node, hint: constant_type)
+            if constant_name && data_struct_definition_block?(value_node)
+              constr.typing.add_block_class(value_node, constant_name)
             end
+
+            value_type, constr = constr.synthesize(value_node, hint: constant_type)
 
             result = check_relation(sub_type: value_type, super_type: constant_type)
             if result.failure?
@@ -3437,7 +3418,7 @@ module Steep
           constr = synthesize_children(node, skips: skips)
           if block_params
             # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-            block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
+            block_annotations = annotations_of_block(node)
 
             constr.type_block_without_hint(
               node: node,
@@ -3509,7 +3490,7 @@ module Steep
         constr = synthesize_children(node, skips: skips)
         if block_params
           # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-          block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
+          block_annotations = annotations_of_block(node)
 
           constr.type_block_without_hint(
             node: node,
@@ -3589,7 +3570,7 @@ module Steep
           case node.type
           when :block, :numblock, :itblock
             # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
-            block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
+            block_annotations = annotations_of_block(node)
             block_params or raise
 
             constr = constr.synthesize_children(node.children[0], skips: [receiver])
@@ -4201,7 +4182,7 @@ module Steep
 
           # @type var node: Parser::AST::Node & Parser::AST::_BlockNode
 
-          block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
+          block_annotations = annotations_of_block(node)
           block_params_ = TypeInference::BlockParams.from_node(block_params, annotations: block_annotations)
 
           if method_type.block
@@ -4466,7 +4447,7 @@ module Steep
               return_type = method_type.type.return_type
             else
               if block_body
-                block_annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
+                block_annotations = annotations_of_block(node)
                 type_block_without_hint(
                   node: node,
                   block_annotations: block_annotations,
@@ -4711,6 +4692,30 @@ module Steep
       else
         yield node, type
       end
+    end
+
+    def data_struct_definition_block?(node)
+      case node.type
+      when :block, :numblock, :itblock
+        Source.data_struct_definition_send?(node.children[0])
+      else
+        false
+      end
+    end
+
+    def annotations_of_block(node)
+      annotations = source.annotations(block: node, factory: checker.factory, context: nesting)
+
+      return annotations if annotations.implement_module_annotation
+
+      class_name = typing.block_class_of(node: node) or return annotations
+      implement_name = implement_module(module_name: class_name, annotations: annotations) or return annotations
+
+      AST::Annotation::Collection.new(
+        annotations: [*annotations.annotations, AST::Annotation::Implements.new(name: implement_name)],
+        factory: annotations.factory,
+        context: annotations.context
+      )
     end
 
     def for_block(body_node, block_params:, block_param_hint:, block_next_type:, block_block_hint:, block_annotations:, node_type_hint:, block_self_hint:)

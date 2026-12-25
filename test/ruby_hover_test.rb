@@ -271,6 +271,47 @@ RUBY
     end
   end
 
+  def test_data_define_block
+    in_tmpdir do
+      service = typecheck_service()
+
+      service.update(
+        changes: {
+          Pathname("hello.rbs") => [ContentChange.string(<<RBS)],
+class Measure < Data
+  attr_reader amount(): Integer
+  def to_s: () -> String
+end
+RBS
+          Pathname("hello.rb") => [ContentChange.string(<<RUBY)]
+Measure = Data.define(:amount) do
+  def to_s = amount.to_s
+end
+RUBY
+        }
+      ) {}
+
+      target = service.project.targets.find {|target| target.name == :lib }
+      hover = HoverProvider::Ruby.new(service: service)
+
+      hover.content_for(target: target, path: Pathname("hello.rb"), line: 1, column: 17).tap do |content|
+        assert_instance_of HoverProvider::MethodCallContent, content
+        assert_equal [1,15]...[1,21], [content.location.line,content.location.column]...[content.location.last_line, content.location.last_column]
+        assert_equal "singleton(::Measure)", content.method_call.return_type.to_s
+      end
+
+      hover.content_for(target: target, path: Pathname("hello.rb"), line: 2, column: 8).tap do |content|
+        assert_instance_of HoverProvider::DefinitionContent, content
+        assert_equal "::Measure#to_s", content.method_name.to_s
+      end
+
+      hover.content_for(target: target, path: Pathname("hello.rb"), line: 2, column: 15).tap do |content|
+        assert_instance_of HoverProvider::MethodCallContent, content
+        assert_equal "::Integer", content.method_call.return_type.to_s
+      end
+    end
+  end
+
   def test_method_definition
     in_tmpdir do
       service = typecheck_service()
