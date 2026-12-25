@@ -459,17 +459,12 @@ module Steep
           range = range_for(position, prefix: prefix)
           context = typing.cursor_context.context or raise
 
-          config =
-            if (module_type = context.module_context&.module_type) && (instance_type = context.module_context&.instance_type)
-              Interface::Builder::Config.new(
-                self_type: context.self_type,
-                class_type: module_type,
-                instance_type: instance_type,
-                variable_bounds: context.variable_context.upper_bounds
-              )
-            else
-              Interface::Builder::Config.new(self_type: context.self_type, variable_bounds: context.variable_context.upper_bounds)
-            end
+          config = Interface::Builder::Config.new(
+            self_type: context.self_type,
+            class_type: context.class_type,
+            instance_type: context.instance_type,
+            variable_bounds: context.variable_context.upper_bounds
+          )
 
           if shape = subtyping.builder.shape(type, config)
             shape = shape.public_shape unless include_private
@@ -584,7 +579,7 @@ module Steep
           when TypeInference::MethodCall::Typed, TypeInference::MethodCall::Error
             context = typing.cursor_context.context or raise
             type = call.receiver_type
-            type = type.subst(Interface::Substitution.build([], self_type: context.self_type, module_type: context.module_context&.module_type, instance_type: context.module_context&.instance_type))
+            type = type.subst(Interface::Substitution.build([], self_type: context.self_type, module_type: context.class_type, instance_type: context.instance_type))
 
             config = Interface::Builder::Config.new(self_type: type, variable_bounds: context.variable_context.upper_bounds)
             if shape = subtyping.builder.shape(type, config)
