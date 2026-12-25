@@ -1292,4 +1292,143 @@ end
       assert_match(/Detected 2 problems from 1 file/, stdout)
     end
   end
+
+  def broken_library_project
+    (current_dir + "Steepfile").write(<<-EOF)
+target :app do
+  check "a.rb"
+  signature "sig"
+  repo_path "repo"
+  library "broken_lib"
+end
+    EOF
+
+    (current_dir + "repo/broken_lib/1.0").mkpath
+    (current_dir + "repo/broken_lib/1.0/broken_lib.rbs").write(<<~RBS)
+      class BrokenLib
+        def foo: () -> UndefinedType
+      end
+    RBS
+
+    (current_dir + "sig").mkpath
+    (current_dir + "sig/a.rbs").write(<<~RBS)
+      class Foo
+      end
+    RBS
+
+    (current_dir + "a.rb").write(<<~RUBY)
+      1 + 2
+    RUBY
+  end
+
+  def test_check_with_expectations_library_diagnostics
+    in_tmpdir do
+      broken_library_project
+      (current_dir + "steep_expectations.yml").write("--- []\n")
+
+      stdout, status = sh(*steep, "check", "--validate=library", "--with-expectation")
+
+      refute_predicate status, :success?, stdout
+      assert_match(/Diagnostics in files outside of the project \(cannot be expected\):/, stdout)
+      assert_match(/repo\/broken_lib\/1\.0\/broken_lib\.rbs:2:17: \[error\] Cannot find type `UndefinedType`/, stdout)
+      assert_match(/1 diagnostic outside of the project/, stdout)
+      refute_match(/Expectations satisfied/, stdout)
+    end
+  end
+
+  def test_check_save_expectations_library_diagnostics
+    in_tmpdir do
+      broken_library_project
+
+      stdout, status = sh(*steep, "check", "--validate=library", "--save-expectation")
+
+      refute_predicate status, :success?, stdout
+      assert_match(/Saved expectations in steep_expectations\.yml\.\.\./, stdout)
+      assert_match(/Diagnostics in files outside of the project \(cannot be expected\):/, stdout)
+      assert_match(/repo\/broken_lib\/1\.0\/broken_lib\.rbs:2:17: \[error\] Cannot find type `UndefinedType`/, stdout)
+      assert_equal [], YAML.load((current_dir + "steep_expectations.yml").read)
+    end
+  end
+
+  def test_check_with_expectations_library_not_validated
+    in_tmpdir do
+      broken_library_project
+      (current_dir + "steep_expectations.yml").write("--- []\n")
+
+      stdout, status = sh(*steep, "check", "--with-expectation")
+
+      assert_predicate status, :success?, stdout
+      assert_match(/Expectations satisfied:/, stdout)
+    end
+  end
+
+  def test_check_with_expectations_two_targets_share_broken_library
+    in_tmpdir do
+      broken_library_project
+      (current_dir + "Steepfile").write(<<-EOF)
+target :app do
+  check "a.rb"
+  signature "sig"
+  repo_path "repo"
+  library "broken_lib"
+end
+
+target :app2 do
+  signature "sig2"
+  repo_path "repo"
+  library "broken_lib"
+end
+      EOF
+      (current_dir + "sig2").mkpath
+      (current_dir + "sig2/b.rbs").write("class Bar\nend\n")
+      (current_dir + "steep_expectations.yml").write("--- []\n")
+
+      stdout, status = sh(*steep, "check", "--validate=library", "--with-expectation")
+
+      refute_predicate status, :success?, stdout
+      assert_equal 1, stdout.scan("Cannot find type `UndefinedType`").size, stdout
+      assert_match(/1 diagnostic outside of the project/, stdout)
+    end
+  end
+
+  def test_check_with_expectations_inline_diagnostics_are_not_outside_of_the_project
+    in_tmpdir do
+      (current_dir + "Steepfile").write(<<-EOF)
+target :app do
+  check "lib", inline: true
+end
+      EOF
+      (current_dir + "lib").mkpath
+      (current_dir + "lib/foo.rb").write(<<~RUBY)
+        class Foo
+          # @rbs () -> String
+          def foo = 1
+        end
+      RUBY
+      (current_dir + "steep_expectations.yml").write("--- []\n")
+
+      stdout, _status = sh(*steep, "check", "--with-expectation")
+
+      refute_match(/outside of the project/, stdout)
+    end
+  end
+
+  def test_check_with_expectations_group_diagnostics_are_not_outside_of_the_project
+    in_tmpdir do
+      (current_dir + "Steepfile").write(<<-EOF)
+target :app do
+  group :core do
+    check "lib"
+  end
+end
+      EOF
+      (current_dir + "lib").mkpath
+      (current_dir + "lib/foo.rb").write("1 + ''\n")
+      (current_dir + "steep_expectations.yml").write("--- []\n")
+
+      stdout, _status = sh(*steep, "check", "--with-expectation")
+
+      refute_match(/outside of the project/, stdout)
+    end
+  end
 end
