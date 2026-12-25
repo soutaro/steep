@@ -1537,7 +1537,7 @@ module Steep
             end
 
             if class_name
-              typing.source_index.add_definition(constant: class_name, definition: name_node)
+              typing.source_index.add_definition(constant: class_name, definition: name_node, declaration: node)
             end
 
             if super_node
@@ -1596,7 +1596,7 @@ module Steep
             end
 
             if module_name
-              constr.typing.source_index.add_definition(constant: module_name, definition: name_node)
+              constr.typing.source_index.add_definition(constant: module_name, definition: name_node, declaration: node)
             end
 
             with_module_constr(node, module_name) do |constructor|

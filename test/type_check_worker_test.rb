@@ -402,11 +402,11 @@ class TypeCheckWorkerTest < Minitest::Test
           entries = message[:result][:source][:entries]
 
           # Constant definition and reference of ::Hello
-          assert_includes entries, ["::Hello", 0, 0, 6, 0, 11]
+          assert_includes entries, ["::Hello", 0, 0, 6, 0, 11, 0, 0, 3, 3]
           assert_includes entries, ["::Hello", 1, 5, 0, 5, 5]
 
           # Method definition and reference of ::Hello#world
-          assert_includes entries, ["::Hello#world", 0, 1, 6, 1, 11]
+          assert_includes entries, ["::Hello#world", 0, 1, 6, 1, 11, 1, 2, 2, 5]
           assert_includes entries, ["::Hello#world", 1, 5, 10, 5, 15]
 
           # The reference of `.new` points at the selector

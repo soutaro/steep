@@ -90,6 +90,8 @@ class MasterTest < Minitest::Test
 
   def test_goto_definition: () -> untyped
 
+  def test_goto__link_support: () -> untyped
+
   def test_stats_from_database: () -> untyped
 
   def test_query_diagnostics_from_database: () -> untyped

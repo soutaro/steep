@@ -491,6 +491,22 @@ module Steep
         initialize_params.dig(:capabilities, :textDocument, :publishDiagnostics, :relatedInformation) ? true : false
       end
 
+      def link_supported?(kind)
+        initialize_params or raise "`initialize` request is not receiged yet"
+
+        capability =
+          case kind
+          when :definition
+            :definition
+          when :implementation
+            :implementation
+          when :type_definition
+            :typeDefinition
+          end
+
+        initialize_params.dig(:capabilities, :textDocument, capability, :linkSupport) ? true : false
+      end
+
       # Loads the project, starts the workers, and reports the steps as a work done progress
       def load_project
         progress = work_done_progress(SecureRandom.uuid)
@@ -736,11 +752,18 @@ module Steep
           run_interaction(message, interaction) do |result|
             # The symbols are looked up in the database, on the main loop
             job_queue << -> do
-              locations =
+              links =
                 if result
                   goto_resolver.goto(kind: kind, from: from, result: result)
                 else
-                  [] #: Array[GotoResolver::location]
+                  [] #: Array[GotoResolver::location_link]
+                end
+
+              locations =
+                if link_supported?(kind)
+                  links
+                else
+                  links.map { |link| { uri: link[:targetUri], range: link[:targetSelectionRange] } }
                 end
 
               enqueue_write_job SendMessageJob.to_client(message: { id: message[:id], result: locations })

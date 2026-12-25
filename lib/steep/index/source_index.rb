@@ -6,23 +6,31 @@ module Steep
 
         attr_reader :definitions
         attr_reader :references
+        attr_reader :declarations
 
         def initialize(name:)
           @name = name
 
           @definitions = Set[].compare_by_identity
           @references = Set[].compare_by_identity
+          @declarations = {} #: Hash[Parser::AST::Node, Parser::AST::Node]
+          @declarations.compare_by_identity
         end
 
-        def add_definition(node)
+        def add_definition(node, declaration: nil)
           case node.type
           when :casgn, :const
             @definitions << node
+            @declarations[node] = declaration if declaration
           else
             raise "Unexpected constant definition: #{node.type}"
           end
 
           self
+        end
+
+        def declaration(node)
+          declarations.fetch(node, node)
         end
 
         def add_reference(node)
@@ -39,6 +47,7 @@ module Steep
         def merge!(other)
           definitions.merge(other.definitions)
           references.merge(other.references)
+          declarations.merge!(other.declarations)
           self
         end
       end
@@ -123,9 +132,13 @@ module Steep
         @count = child.count + 1
       end
 
-      def add_definition(constant: nil, method: nil, definition:)
+      def add_definition(constant: nil, method: nil, definition:, declaration: nil)
         @count += 1
-        entry(constant: constant, method: method).add_definition(definition)
+        if constant
+          entry(constant: constant).add_definition(definition, declaration: declaration)
+        else
+          entry(method: method).add_definition(definition)
+        end
         self
       end
 

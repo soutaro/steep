@@ -2,7 +2,7 @@ module Steep
   module Server
     class TypeCheckDatabase
       Entry =
-        _ = Struct.new(:name, :role, :start_line, :start_character, :end_line, :end_character, :kind, keyword_init: true) do
+        _ = Struct.new(:name, :role, :start_line, :start_character, :end_line, :end_character, :kind, :full_range, keyword_init: true) do
           # @implements Entry
 
           def code
@@ -14,7 +14,11 @@ module Steep
           end
 
           def to_wire
-            [name, code, start_line, start_character, end_line, end_character]
+            wire = [name, code, start_line, start_character, end_line, end_character] #: Entry::wire
+            if full_range = self.full_range
+              wire.concat(full_range)
+            end
+            wire
           end
 
           def self.from_wire(array)
@@ -26,7 +30,8 @@ module Steep
               start_line: array[2],
               start_character: array[3],
               end_line: array[4],
-              end_character: array[5]
+              end_character: array[5],
+              full_range: array.size > REFERENCE_SIZE ? _ = array[REFERENCE_SIZE, 4] : nil
             )
           end
         end
@@ -34,7 +39,7 @@ module Steep
       Definition = _ = Struct.new(:name, :kind, :location, keyword_init: true)
 
       Location =
-        _ = Struct.new(:path, :source, :start_line, :start_character, :end_line, :end_character, keyword_init: true) do
+        _ = Struct.new(:path, :source, :start_line, :start_character, :end_line, :end_character, :full_range, keyword_init: true) do
           # @implements Location
 
           def lsp_range
@@ -42,6 +47,17 @@ module Steep
               start: { line: start_line, character: start_character },
               end: { line: end_line, character: end_character }
             }
+          end
+
+          def lsp_full_range
+            if range = full_range
+              {
+                start: { line: range[0], character: range[1] },
+                end: { line: range[2], character: range[3] }
+              }
+            else
+              lsp_range
+            end
           end
         end
 
@@ -103,7 +119,8 @@ module Steep
       KIND_CODES = { class: 1, module: 2, interface: 3, type_alias: 4, constant: 5, global: 6, method: 7, attribute: 8 } #: Hash[Entry::kind, Integer]
       KINDS = KIND_CODES.invert #: Hash[Integer, Entry::kind]
 
-      ENTRY_SIZE = 6
+      REFERENCE_SIZE = 6
+      DEFINITION_SIZE = REFERENCE_SIZE + 4
 
       def self.entries_from(typing)
         entries = [] #: Array[Entry]
@@ -114,7 +131,8 @@ module Steep
         index.constant_index.each do |name, entry|
           entry.definitions.each do |node|
             if location = constant_definition_location(node)
-              push_entry(entries, seen, name: name.to_s, role: :definition, location: location)
+              full_location = entry.declaration(node).location.expression #: Parser::Source::Range
+              push_entry(entries, seen, name: name.to_s, role: :definition, location: location, full_location: full_location)
             end
           end
           entry.references.each do |node|
@@ -125,7 +143,7 @@ module Steep
         index.method_index.each do |name, entry|
           entry.definitions.each do |node|
             location = (_ = node.location).name #: Parser::Source::Range
-            push_entry(entries, seen, name: name.to_s, role: :definition, location: location)
+            push_entry(entries, seen, name: name.to_s, role: :definition, location: location, full_location: node.location.expression)
           end
         end
 
@@ -172,7 +190,7 @@ module Steep
         end
       end
 
-      def self.push_entry(entries, seen, name:, role:, location:)
+      def self.push_entry(entries, seen, name:, role:, location:, full_location: nil)
         key = [name, role, location.line, location.column, location.last_line, location.last_column] #: Array[untyped]
         return if seen.include?(key)
         seen << key
@@ -183,7 +201,8 @@ module Steep
           start_line: location.line - 1,
           start_character: location.column,
           end_line: location.last_line - 1,
-          end_character: location.last_column
+          end_character: location.last_column,
+          full_range: full_location && [full_location.line - 1, full_location.column, full_location.last_line - 1, full_location.last_column]
         )
       end
 
@@ -320,27 +339,21 @@ module Steep
             while index < packed.size
               id = packed.fetch(index)
               code = packed.fetch(index + 1)
+              size = entry_size(code)
 
               if code & 1 == ROLE_CODES.fetch(:definition) && (kind = KINDS.fetch(code >> 1, nil))
                 name = ids.fetch(id, nil)
 
-                if name && (!seen || seen.add?(packed[index, ENTRY_SIZE] || raise))
+                if name && (!seen || seen.add?(packed[index, size] || raise))
                   definitions << Definition.new(
                     name: name,
                     kind: kind,
-                    location: Location.new(
-                      path: path,
-                      source: :rbs,
-                      start_line: packed.fetch(index + 2),
-                      start_character: packed.fetch(index + 3),
-                      end_line: packed.fetch(index + 4),
-                      end_character: packed.fetch(index + 5)
-                    )
+                    location: unpack_location(packed, index, path: path, source: :rbs)
                   )
                 end
               end
 
-              index += ENTRY_SIZE
+              index += size
             end
           end
         end
@@ -352,12 +365,12 @@ module Steep
         count = 0
 
         @sources.each_value do |result|
-          count += result.entries.size / ENTRY_SIZE
+          count += count_entries(result.entries)
         end
 
         @rbs.each_value do |targets|
           targets.each_value do |packed|
-            count += packed.size / ENTRY_SIZE
+            count += count_entries(packed)
           end
         end
 
@@ -392,6 +405,9 @@ module Steep
           id = pool.intern(entry.name)
           track_name(name_paths, id, path)
           packed << id << entry.code << entry.start_line << entry.start_character << entry.end_line << entry.end_character
+          if entry.role == :definition
+            packed.concat(entry.full_range || [entry.start_line, entry.start_character, entry.end_line, entry.end_character])
+          end
         end
 
         packed
@@ -424,18 +440,44 @@ module Steep
       def collect_locations(locations, array, id, role_code, path:, source:)
         index = 0
         while index < array.size
-          if array.fetch(index) == id && array.fetch(index + 1) & 1 == role_code
-            locations << Location.new(
-              path: path,
-              source: source,
-              start_line: array.fetch(index + 2),
-              start_character: array.fetch(index + 3),
-              end_line: array.fetch(index + 4),
-              end_character: array.fetch(index + 5)
-            )
+          code = array.fetch(index + 1)
+          if array.fetch(index) == id && code & 1 == role_code
+            locations << unpack_location(array, index, path: path, source: source)
           end
-          index += ENTRY_SIZE
+          index += entry_size(code)
         end
+      end
+
+      # The definitions have the full range after the range of the name
+      def entry_size(code)
+        code & 1 == 0 ? DEFINITION_SIZE : REFERENCE_SIZE
+      end
+
+      def count_entries(array)
+        count = 0
+        index = 0
+        while index < array.size
+          count += 1
+          index += entry_size(array.fetch(index + 1))
+        end
+        count
+      end
+
+      def unpack_location(array, index, path:, source:)
+        full_range =
+          if entry_size(array.fetch(index + 1)) == DEFINITION_SIZE
+            [array.fetch(index + 6), array.fetch(index + 7), array.fetch(index + 8), array.fetch(index + 9)] #: Entry::range
+          end
+
+        Location.new(
+          path: path,
+          source: source,
+          start_line: array.fetch(index + 2),
+          start_character: array.fetch(index + 3),
+          end_line: array.fetch(index + 4),
+          end_character: array.fetch(index + 5),
+          full_range: full_range
+        )
       end
 
       def release_entries(name_paths, path, array)
@@ -444,7 +486,7 @@ module Steep
           id = array.fetch(index)
           untrack_name(name_paths, id, path)
           pool.release(id)
-          index += ENTRY_SIZE
+          index += entry_size(array.fetch(index + 1))
         end
       end
 

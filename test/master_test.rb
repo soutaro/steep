@@ -1105,6 +1105,72 @@ end
     end
   end
 
+  def test_goto__link_support
+    in_tmpdir do
+      steepfile = current_dir + "Steepfile"
+      steepfile.write(<<-EOF)
+target :lib do
+  check "lib"
+  signature "sig"
+end
+      EOF
+      (current_dir + "lib").mkpath
+      (current_dir + "sig").mkpath
+      (current_dir + "lib/customer.rb").write("Customer\n")
+      (current_dir + "sig/customer.rbs").write("class Customer\nend\n")
+
+      master = master_for_interaction(steepfile)
+      entry = Server::TypeCheckDatabase::Entry.new(
+        name: "::Customer",
+        role: :definition,
+        start_line: 0,
+        start_character: 6,
+        end_line: 0,
+        end_character: 14,
+        full_range: [0, 0, 1, 3]
+      )
+      master.type_check_database.update_rbs(path: current_dir + "sig/customer.rbs", target: :lib, entries: [entry])
+      master.type_check_database.update_source(path: current_dir + "lib/customer.rb", target: :lib, diagnostics: [], entries: [entry])
+
+      goto = -> (method) do
+        master.process_message_from_client(
+          {
+            method: method,
+            id: method,
+            params: {
+              textDocument: { uri: "#{file_scheme}#{current_dir}/lib/customer.rb" },
+              position: { line: 0, character: 3 }
+            }
+          }
+        )
+        run_environment_jobs(master)
+        job = flush_queue(master.write_queue).find { _1.message[:id] == method } or raise
+        job.message[:result]
+      end
+
+      name_range = { start: { line: 0, character: 6 }, end: { line: 0, character: 14 } }
+      full_range = { start: { line: 0, character: 0 }, end: { line: 1, character: 3 } }
+      ruby_uri = "#{file_scheme}#{current_dir}/lib/customer.rb"
+      rbs_uri = "#{file_scheme}#{current_dir}/sig/customer.rbs"
+
+      # The capability is declared for each of the requests
+      {
+        "textDocument/definition" => [:definition, rbs_uri],
+        "textDocument/implementation" => [:implementation, ruby_uri],
+        "textDocument/typeDefinition" => [:typeDefinition, rbs_uri]
+      }.each do |method, (capability, uri)|
+        master.assign_initialize_params({ capabilities: { textDocument: { capability => { linkSupport: true } } } })
+        assert_equal(
+          [{ targetUri: uri, targetRange: full_range, targetSelectionRange: name_range }],
+          goto[method]
+        )
+
+        master.assign_initialize_params({ capabilities: { textDocument: { capability => { linkSupport: false } } } })
+        assert_equal [{ uri: uri, range: name_range }], goto[method]
+      end
+    end
+  end
+
   def test_stats_from_database
     in_tmpdir do
       steepfile = current_dir + "Steepfile"
@@ -2116,6 +2182,7 @@ end
         writer: worker_writer,
         launcher: WorkersLauncher.new(worker)
       )
+      master.assign_initialize_params(DEFAULT_CLI_LSP_INITIALIZE_PARAMS)
 
       assert_empty master.controller.dirty_code_paths
       assert_empty master.controller.dirty_signature_paths
