@@ -49,6 +49,9 @@ rake rbs:generate
 # Watch and regenerate RBS signatures
 rake rbs:watch
 
+# Regenerate the Ruby AST node classes and their RBS (lib/steep/ast/ruby/nodes.rb, sig/steep/ast/ruby/nodes.rbs)
+bundle exec ruby bin/generate-ast-nodes.rb
+
 # Install gem locally
 bundle exec rake install
 
