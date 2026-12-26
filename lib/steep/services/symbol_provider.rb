@@ -50,18 +50,15 @@ module Steep
 
         case located = locator.find(line, column)
         when Locator::NodeResult
-          node = located.node
-          parents = located.parents
-
-          case node.type
-          when :const, :casgn
-            named_location = (_ = node.location) #: Parser::AST::_NamedLocation
-            if cursor_in?(named_location.name, line: line, column: column)
+          case node = located.node
+          when AST::Ruby::ConstantReadNode
+            result.constant = typing.source_index.reference(constant_node: node)
+          when AST::Ruby::ConstantPathNode, AST::Ruby::ConstantWriteNode
+            if cursor_in?(node.location.name, line: line, column: column)
               result.constant = typing.source_index.reference(constant_node: node)
             end
-          when :def, :defs
-            named_location = (_ = node.location) #: Parser::AST::_NamedLocation
-            if cursor_in?(named_location.name, line: line, column: column)
+          when AST::Ruby::DefNode
+            if cursor_in?(node.location.name, line: line, column: column)
               if method_context = typing.cursor_context.context&.method_context
                 if method = method_context.method
                   method.defs.each do |defn|
@@ -83,13 +80,8 @@ module Steep
                 end
               end
             end
-          when :send
-            location = (_ = node.location) #: Parser::AST::_SelectorLocation
-            if cursor_in?(location.selector, line: line, column: column)
-              if (parent = parents[0]) && (parent.type == :block || parent.type == :numblock || parent.type == :itblock) && parent.children[0] === node
-                node = parent
-              end
-
+          when AST::Ruby::CallNode
+            if cursor_in?(node.location.message, line: line, column: column)
               case call = typing.call_of(node: node)
               when TypeInference::MethodCall::Typed, TypeInference::MethodCall::Error
                 call.method_decls.each do |decl|
@@ -183,11 +175,8 @@ module Steep
 
       def cursor_in?(location, line:, column:)
         return false unless location
-        return false if line < location.line
-        return false if line == location.line && column < location.column
-        return false if location.last_line < line
-        return false if line == location.last_line && location.last_column < column
-        true
+        position = location.buffer.loc_to_pos([line, column])
+        location.start_pos <= position && position <= location.end_pos
       end
     end
   end

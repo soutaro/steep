@@ -15,7 +15,11 @@ class MultipleAssignmentTest < Minitest::Test
 
   ConstantEnv: untyped
 
-  def node: (untyped type, *untyped children) -> untyped
+  # Returns the node of the target of the assignment to local variable
+  def target: (untyped name) -> untyped
+
+  # Returns the node of the target with `*`
+  def splat_target: (untyped name) -> untyped
 
   def constant_env: (?context: untyped) -> untyped
 

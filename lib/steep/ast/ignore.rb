@@ -90,13 +90,11 @@ module Steep
         end
       end
 
-      def self.parse(comment, buffer)
+      def self.parse(comment)
         return unless comment.inline?
 
-        begin_pos = buffer.loc_to_pos([comment.loc.line, comment.loc.column])
-        end_pos = buffer.loc_to_pos([comment.loc.last_line, comment.loc.last_column])
-        comment_location = RBS::Location.new(buffer, begin_pos, end_pos)
-        scanner = BufferScanner.new(comment_location)
+        buffer = comment.location.buffer
+        scanner = BufferScanner.new(comment.location)
 
         scanner.scan(/#/)
         scanner.skip(/\s*/)

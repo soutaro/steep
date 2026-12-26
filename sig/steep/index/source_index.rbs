@@ -8,16 +8,16 @@ module Steep
 
         attr_reader references: untyped
 
-        # The `class` and `module` nodes of the definitions, by the node of the name
-        attr_reader declarations: Hash[Parser::AST::Node, Parser::AST::Node]
+        # The nodes of `class`, `module`, and `A::B = value` of the definitions, by the node of the name
+        attr_reader declarations: Hash[AST::Ruby::Node, AST::Ruby::Node]
 
         def initialize: (name: untyped) -> void
 
-        # `node` is the name of a class or a module, given with the whole definition in `declaration`, or a constant assignment
-        def add_definition: (untyped node, ?declaration: Parser::AST::Node?) -> untyped
+        # `node` is the name of a class, a module, or a constant like `A::B`, given with the whole definition in `declaration`, or an assignment like `A = value`
+        def add_definition: (untyped node, ?declaration: AST::Ruby::Node?) -> untyped
 
         # Returns the node of the whole definition of a node in `definitions`
-        def declaration: (Parser::AST::Node node) -> Parser::AST::Node
+        def declaration: (AST::Ruby::Node node) -> AST::Ruby::Node
 
         def add_reference: (untyped node) -> untyped
 
@@ -58,7 +58,7 @@ module Steep
 
       def merge!: (untyped child) -> untyped
 
-      def add_definition: (definition: untyped, ?constant: untyped?, ?method: untyped?, ?declaration: Parser::AST::Node?) -> untyped
+      def add_definition: (definition: untyped, ?constant: untyped?, ?method: untyped?, ?declaration: AST::Ruby::Node?) -> untyped
 
       def add_reference: (ref: untyped, ?constant: untyped?, ?method: untyped?) -> untyped
 

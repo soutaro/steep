@@ -1,6 +1,8 @@
 module Steep
   module TypeInference
     class MultipleAssignment
+      include NodeHelper
+
       Assignments = _ = Struct.new(:rhs_type, :optional, :leading_assignments, :trailing_assignments, :splat_assignment, keyword_init: true) do
         # @implements Assignments
 
@@ -18,7 +20,7 @@ module Steep
       end
 
       def expand(mlhs, rhs_type, optional)
-        lhss = mlhs.children
+        lhss = multiple_targets(mlhs)
 
         case rhs_type
         when AST::Types::Tuple
@@ -44,7 +46,7 @@ module Steep
           first = lhss.first or raise
 
           case
-          when first.type == :splat
+          when first.is_a?(AST::Ruby::SplatNode)
             break
           else
             leading_assignments << [first, tuples.first || AST::Builtin.nil_type]
@@ -57,7 +59,7 @@ module Steep
           last = lhss.last or raise
 
           case
-          when last.type == :splat
+          when last.is_a?(AST::Ruby::SplatNode)
             break
           else
             trailing_assignments << [last, tuples.last || AST::Builtin.nil_type]
@@ -98,7 +100,7 @@ module Steep
           first = lhss.first or raise
 
           case
-          when first.type == :splat
+          when first.is_a?(AST::Ruby::SplatNode)
             break
           else
             leading_assignments << [first, AST::Builtin.optional(element_type)]
@@ -110,7 +112,7 @@ module Steep
           last = lhss.last or raise
 
           case
-          when last.type == :splat
+          when last.is_a?(AST::Ruby::SplatNode)
             break
           else
             trailing_assignments << [last, AST::Builtin.optional(element_type)]
@@ -150,8 +152,8 @@ module Steep
         array = leading_assignments
 
         nodes.each do |node|
-          case node.type
-          when :splat
+          case node
+          when AST::Ruby::SplatNode
             splat_assignment = [node, AST::Builtin::Array.instance_type(element_type)]
             array = trailing_assignments
           else
@@ -169,24 +171,20 @@ module Steep
       end
 
       def hint_for_mlhs(mlhs, env)
-        case mlhs.type
-        when :mlhs
-          types = mlhs.children.map do |node|
+        case mlhs
+        when AST::Ruby::MultiWriteNode, AST::Ruby::MultiTargetNode
+          types = multiple_targets(mlhs).map do |node|
             hint_for_mlhs(node, env) or return
           end
           AST::Types::Tuple.new(types: types)
-        when :lvasgn, :ivasgn, :gvasgn
-          name = mlhs.children[0]
-          
+        when AST::Ruby::LocalVariableTargetNode, AST::Ruby::InstanceVariableTargetNode, AST::Ruby::GlobalVariableTargetNode
+          name = mlhs.name
+
           unless TypeConstruction::SPECIAL_LVAR_NAMES.include?(name)
             env[name] || AST::Builtin.any_type
           else
             AST::Builtin.any_type
           end
-        when :splat
-          return
-        else
-          return
         end
       end
     end

@@ -5,14 +5,20 @@ module Steep
     class UnknownNodeError < StandardError
       attr_reader op: Symbol
 
-      attr_reader node: Parser::AST::Node
+      attr_reader node: AST::Ruby::Node
 
-      def initialize: (Symbol op, node: Parser::AST::Node) -> void
+      def initialize: (Symbol op, node: AST::Ruby::Node) -> void
     end
 
     # Maps the context for a given cursor position
     #
     class CursorContext
+      include NodeHelper
+
+      # The nodes that have a body with a context
+      type body_owner = AST::Ruby::DefNode | AST::Ruby::ClassNode | AST::Ruby::ModuleNode | AST::Ruby::SingletonClassNode
+                      | AST::Ruby::BlockNode | AST::Ruby::LambdaNode | AST::Ruby::ForNode
+
       attr_reader index: Integer?
 
       attr_reader data: [Range[Integer], Context]?
@@ -24,28 +30,24 @@ module Steep
 
       # Assign the context for the range that covers given node
       #
-      def set_node_context: (Parser::AST::Node node, Context context) -> void
+      def set_node_context: (AST::Ruby::Node node, Context context) -> void
 
-      # Assign the context for the range that covert the *body* of the given node
+      # Assign the context for the range that covers the *body* of the given node
       #
-      # What the *body* exactly is depends on the node type.
+      # The range is from the end of the header to the beginning of `end`.
       #
-      def set_body_context: (Parser::AST::Node node, Context context) -> void
+      def set_body_context: (body_owner node, Context context) -> void
 
       %a{pure} def context: () -> Context?
 
       %a{pure} def range: () -> Range[Integer]?
-
-      private
-
-      def block_range: (Parser::AST::Node) -> Range[Integer]
     end
 
     attr_reader source: Source
 
     attr_reader errors: Array[Diagnostic::Ruby::Base]
 
-    attr_reader typing: Hash[Parser::AST::Node, AST::Types::t]
+    attr_reader typing: Hash[AST::Ruby::Node, AST::Types::t]
 
     attr_reader parent: Typing?
 
@@ -59,7 +61,7 @@ module Steep
 
     attr_reader root_context: Context
 
-    attr_reader method_calls: Hash[Parser::AST::Node, MethodCall::t]
+    attr_reader method_calls: Hash[AST::Ruby::Node, MethodCall::t]
 
     attr_reader source_index: Index::SourceIndex
 
@@ -67,17 +69,15 @@ module Steep
 
     def add_error: (Diagnostic::Ruby::Base error) -> void
 
-    def add_typing: (Parser::AST::Node node, AST::Types::t `type`, top) -> void
+    def add_typing: (AST::Ruby::Node node, AST::Types::t `type`, top) -> void
 
-    def add_call: (Parser::AST::Node node, MethodCall::t call) -> void
+    def add_call: (AST::Ruby::Node node, MethodCall::t call) -> void
 
-    def has_type?: (Parser::AST::Node node) -> bool
+    def has_type?: (AST::Ruby::Node node) -> bool
 
-    def type_of: (node: Parser::AST::Node) -> AST::Types::t
+    def type_of: (node: AST::Ruby::Node) -> AST::Types::t
 
-    def call_of: (node: Parser::AST::Node) -> TypeInference::MethodCall::t
-
-    def block_range: (Parser::AST::Node node) -> Range[Integer]
+    def call_of: (node: AST::Ruby::Node) -> TypeInference::MethodCall::t
 
     def dump: (untyped io) -> untyped
 
@@ -86,7 +86,7 @@ module Steep
     def new_child: [A] () { (Typing) -> A } -> A
                  | () -> Typing
 
-    def each_typing: () { ([Parser::AST::Node, AST::Types::t]) -> void } -> void
+    def each_typing: () { ([AST::Ruby::Node, AST::Types::t]) -> void } -> void
 
     # Push the current changes to the `#parent` typing
     #

@@ -6,15 +6,9 @@ class SourceIgnoreRangesTest < Minitest::Test
   include TestHelper
 
   def parse(source_code)
-    _, comments = Source.new_parser().parse_with_comments(
-      ::Parser::Source::Buffer.new("a.rb", 1, source: source_code)
-    )
-
     buffer = RBS::Buffer.new(name: Pathname("a.rb"), content: source_code)
-
-    ignores = comments.filter_map do |comment|
-      AST::Ignore.parse(comment, buffer)
-    end
+    _, comments = AST::Ruby::Builder.parse(buffer, factory: nil)
+    ignores = comments.filter_map {|comment| AST::Ignore.parse(comment) }
 
     [Source::IgnoreRanges.new(ignores: ignores), buffer]
   end

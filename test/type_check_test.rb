@@ -7153,6 +7153,415 @@ class TypeCheckTest < Minitest::Test
     )
   end
 
+  def test_condition__operator_assignment
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class ConditionalAssignment
+            def foo: (Integer? x) -> void
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class ConditionalAssignment
+            def foo(x)
+              if x ||= 1
+                x.foo
+              elsif x &&= 2
+                1.bar
+              end
+
+              if x += 1
+                2.baz
+              end
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 4
+                character: 8
+              end:
+                line: 4
+                character: 11
+            severity: ERROR
+            message: Type `::Integer` does not have method `foo`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 5
+                character: 4
+              end:
+                line: 5
+                character: 9
+            severity: ERROR
+            message: The branch is unreachable
+            code: Ruby::UnreachableBranch
+          - range:
+              start:
+                line: 6
+                character: 8
+              end:
+                line: 6
+                character: 11
+            severity: ERROR
+            message: Type `::Integer` does not have method `bar`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 10
+                character: 8
+              end:
+                line: 10
+                character: 11
+            severity: ERROR
+            message: Type `::Integer` does not have method `baz`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
+  def test_for__multiple_assignment
+    run_type_check_test(
+      signatures: {},
+      code: {
+        "a.rb" => <<~RUBY
+          # @type var pairs: Array[[Integer, String]]
+          pairs = []
+
+          for a, b in pairs
+            a.foo
+            b.bar
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 5
+                character: 2
+              end:
+                line: 5
+                character: 3
+            severity: ERROR
+            message: Cannot detect the type of the expression
+            code: Ruby::FallbackAny
+          - range:
+              start:
+                line: 6
+                character: 2
+              end:
+                line: 6
+                character: 3
+            severity: ERROR
+            message: Cannot detect the type of the expression
+            code: Ruby::FallbackAny
+      YAML
+    )
+  end
+
+  def test_condition__regexp_references
+    run_type_check_test(
+      signatures: {},
+      code: {
+        "a.rb" => <<~RUBY
+          if "foo" =~ /o/
+            if $&
+              1.foo
+            end
+
+            if $1
+              2.foo
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 3
+                character: 6
+              end:
+                line: 3
+                character: 9
+            severity: ERROR
+            message: Type `::Integer` does not have method `foo`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 7
+                character: 6
+              end:
+                line: 7
+                character: 9
+            severity: ERROR
+            message: Type `::Integer` does not have method `foo`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
+  def test_singleton_method__optional_parameter_error_once
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class SingletonOptionalParameter
+            def self.foo: (?Integer x, ?y: Integer) -> void
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class SingletonOptionalParameter
+            def self.foo(x = 1.foo, y: 2.bar)
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 2
+                character: 21
+              end:
+                line: 2
+                character: 24
+            severity: ERROR
+            message: Type `::Integer` does not have method `foo`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 2
+                character: 31
+              end:
+                line: 2
+                character: 34
+            severity: ERROR
+            message: Type `::Integer` does not have method `bar`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
+  def test_no_method__with_block_reports_arguments_once
+    run_type_check_test(
+      signatures: {},
+      code: {
+        "a.rb" => <<~RUBY
+          1.no_such_method(2.foo) do |x|
+            3.bar
+          end
+
+          1.no_such_method(2.foo)
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 1
+                character: 2
+              end:
+                line: 1
+                character: 16
+            severity: ERROR
+            message: Type `::Integer` does not have method `no_such_method`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 1
+                character: 19
+              end:
+                line: 1
+                character: 22
+            severity: ERROR
+            message: Type `::Integer` does not have method `foo`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 2
+                character: 4
+              end:
+                line: 2
+                character: 7
+            severity: ERROR
+            message: Type `::Integer` does not have method `bar`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 5
+                character: 2
+              end:
+                line: 5
+                character: 16
+            severity: ERROR
+            message: Type `::Integer` does not have method `no_such_method`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 5
+                character: 19
+              end:
+                line: 5
+                character: 22
+            severity: ERROR
+            message: Type `::Integer` does not have method `foo`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
+  def test_break__multiple_values
+    run_type_check_test(
+      signatures: {},
+      code: {
+        "a.rb" => <<~RUBY
+          x = [1, 2].each do |x|
+            break x, "" if x == 1
+          end
+          x.foo
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 4
+                character: 2
+              end:
+                line: 4
+                character: 5
+            severity: ERROR
+            message: Type `(::Array[::Integer] | ::Array[(1 | ::String)])` does not have method
+              `foo`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
+  def test_no_method__location
+    run_type_check_test(
+      signatures: {},
+      code: {
+        "a.rb" => <<~RUBY
+          1.foo[2]
+          nil[1]
+          nil&.foo
+          :a&.foo(1)
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 1
+                character: 2
+              end:
+                line: 1
+                character: 5
+            severity: ERROR
+            message: Type `::Integer` does not have method `foo`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 2
+                character: 3
+              end:
+                line: 2
+                character: 6
+            severity: ERROR
+            message: Type `nil` does not have method `[]`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 3
+                character: 5
+              end:
+                line: 3
+                character: 8
+            severity: ERROR
+            message: Type `bot` does not have method `foo`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 4
+                character: 4
+              end:
+                line: 4
+                character: 7
+            severity: ERROR
+            message: Type `::Symbol` does not have method `foo`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
+  def test_operator_assignment__error_location
+    run_type_check_test(
+      signatures: {},
+      code: {
+        "a.rb" => <<~RUBY
+          a = 1
+          a += ""
+          b = nil
+          b += 1
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 2
+                character: 0
+              end:
+                line: 2
+                character: 7
+            severity: ERROR
+            message: |-
+              Cannot find compatible overloading of method `+` of type `::Integer`
+              Method types:
+                def +: (::Integer) -> ::Integer
+                     | (::Float) -> ::Float
+                     | (::Rational) -> ::Rational
+                     | (::Complex) -> ::Complex
+            code: Ruby::UnresolvedOverloading
+          - range:
+              start:
+                line: 4
+                character: 2
+              end:
+                line: 4
+                character: 4
+            severity: ERROR
+            message: Type `nil` does not have method `+`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
   def test_untyped_receiver
     run_type_check_test(
       untyped_receiver: true,
@@ -7194,7 +7603,7 @@ class TypeCheckTest < Minitest::Test
           - range:
               start:
                 line: 4
-                character: 0
+                character: 3
               end:
                 line: 4
                 character: 6

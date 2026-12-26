@@ -13,8 +13,8 @@ module Steep
         end
 
         def optional?
-          case node.type
-          when :optarg, :kwoptarg
+          case node
+          when AST::Ruby::OptionalParameterNode, AST::Ruby::OptionalKeywordParameterNode
             true
           else
             false
@@ -22,9 +22,9 @@ module Steep
         end
 
         def value
-          case node.type
-          when :optarg, :kwoptarg
-            node.children[1]
+          case node = node()
+          when AST::Ruby::OptionalParameterNode, AST::Ruby::OptionalKeywordParameterNode
+            node.value
           end
         end
 
@@ -187,37 +187,31 @@ module Steep
         MethodParams.new(args: args, method_type: method_type, forward_arg_type: forward_arg_type)
       end
 
+      # Returns the nodes of the parameters, in the order of the definition
+      def self.parameter_nodes(parameters)
+        parameters&.child_nodes || []
+      end
+
       def self.empty(node:)
-        # @type var args_node: ::Parser::AST::Node
-        args_node =
-          case node.type
-          when :def
-            node.children[1]
-          when :defs
-            node.children[2]
-          else
-            raise
-          end
+        args = parameter_nodes(node.parameters)
+        params = new(args: args, method_type: nil, forward_arg_type: nil)
 
-        params = new(args: args_node.children, method_type: nil, forward_arg_type: nil)
-
-        args_node.children.each do |arg|
-          # @type var arg: ::Parser::AST::Node
-          case arg.type
-          when :arg, :optarg
-            name = arg.children[0]
+        args.each do |arg|
+          case arg
+          when AST::Ruby::RequiredParameterNode, AST::Ruby::OptionalParameterNode
+            name = arg.name
             params.params[name] = PositionalParameter.new(name: name, type: nil, node: arg)
-          when :kwarg, :kwoptarg
-            name = arg.children[0]
+          when AST::Ruby::RequiredKeywordParameterNode, AST::Ruby::OptionalKeywordParameterNode
+            name = arg.name
             params.params[name] = KeywordParameter.new(name: name, type: nil, node: arg)
-          when :restarg
-            name = arg.children[0]
+          when AST::Ruby::RestParameterNode
+            name = arg.name
             params.params[name] = PositionalRestParameter.new(name: name, type: nil, node: arg)
-          when :kwrestarg
-            name = arg.children[0]
+          when AST::Ruby::KeywordRestParameterNode
+            name = arg.name
             params.params[name] = KeywordRestParameter.new(name: name, type: nil, node: arg)
-          when :blockarg
-            name = arg.children[0]
+          when AST::Ruby::BlockParameterNode
+            name = arg.name
             params.params[name] = BlockParameter.new(name: name, type: nil, optional: nil, node: arg, self_type: nil)
           end
         end
@@ -226,31 +220,21 @@ module Steep
       end
 
       def self.build(node:, method_type:)
-        # @type var args_node: ::Parser::AST::Node
-        args_node =
-          case node.type
-          when :def
-            node.children[1]
-          when :defs
-            node.children[2]
-          else
-            raise
-          end
-        original = args_node.children #: Array[Parser::AST::Node]
+        original = parameter_nodes(node.parameters)
         args = original.dup
 
         instance = new(args: original, method_type: method_type, forward_arg_type: nil)
 
         unless method_type.type.params
           args.each do |arg|
-            case arg.type
-            when :arg
-              name = arg.children[0]
+            case arg
+            when AST::Ruby::RequiredParameterNode
+              name = arg.name
               instance.params[name] = PositionalParameter.new(name: name, type: AST::Builtin.any_type, node: arg)
-            when :optarg
-              name = arg.children[0]
+            when AST::Ruby::OptionalParameterNode
+              name = arg.name
               instance.params[name] = PositionalParameter.new(name: name, type: AST::Builtin.any_type, node: arg)
-            when :forward_arg
+            when AST::Ruby::ForwardingParameterNode
               return instance.update(forward_arg_type: true)
             end
           end
@@ -262,9 +246,9 @@ module Steep
         loop do
           arg = args.first or break
 
-          case arg.type
-          when :arg
-            name = arg.children[0]
+          case arg
+          when AST::Ruby::RequiredParameterNode
+            name = arg.name
             param = positional_params&.head
 
             case param
@@ -295,8 +279,8 @@ module Steep
 
             positional_params = positional_params&.tail
 
-          when :optarg
-            name = arg.children[0]
+          when AST::Ruby::OptionalParameterNode
+            name = arg.name
             param = positional_params&.head
 
             case param
@@ -333,13 +317,13 @@ module Steep
           args.shift
         end
 
-        if (arg = args.first) && arg.type == :forward_arg
+        if (arg = args.first).is_a?(AST::Ruby::ForwardingParameterNode)
           forward_params = method_type.type.params.update(positional_params: positional_params)
           return instance.update(forward_arg_type: [forward_params, method_type.block])
         end
 
-        if (arg = args.first) && arg.type == :restarg
-          name = arg.children[0]
+        if (arg = args.first).is_a?(AST::Ruby::RestParameterNode)
+          rest_name = arg.name
           rest_types = [] #: Array[AST::Types::t]
           has_error = false
 
@@ -372,8 +356,8 @@ module Steep
 
           type = rest_types.empty? ? nil : AST::Types::Union.build(types: rest_types)
 
-          rest_param = PositionalRestParameter.new(name: name, type: type, node: arg)
-          instance.params[name] = rest_param
+          rest_param = PositionalRestParameter.new(name: rest_name, type: type, node: arg)
+          instance.params[rest_name] = rest_param
           if has_error
             instance.errors << Diagnostic::Ruby::DifferentMethodParameterKind.new(
               method_param: rest_param,
@@ -392,9 +376,9 @@ module Steep
         loop do
           arg = args.first or break
 
-          case arg.type
-          when :kwarg
-            name = arg.children[0]
+          case arg
+          when AST::Ruby::RequiredKeywordParameterNode
+            name = arg.name
 
             case
             when type = keyword_params.requireds[name]
@@ -424,8 +408,8 @@ module Steep
                 method_type: method_type
               )
             end
-          when :kwoptarg
-            name = arg.children[0]
+          when AST::Ruby::OptionalKeywordParameterNode
+            name = arg.name
 
             case
             when type = keyword_params.requireds[name]
@@ -463,8 +447,8 @@ module Steep
           args.shift
         end
 
-        if (arg = args.first) && arg.type == :kwrestarg
-          name = arg.children[0]
+        if (arg = args.first).is_a?(AST::Ruby::KeywordRestParameterNode)
+          name = arg.name
           rest_types = [] #: Array[AST::Types::t]
           has_error = false
 
@@ -502,8 +486,8 @@ module Steep
           end
         end
 
-        if (arg = args.first) && arg.type == :blockarg
-          name = arg.children[0] #: Symbol
+        if (arg = args.first).is_a?(AST::Ruby::BlockParameterNode)
+          name = arg.name
 
           if method_type.block
             instance.params[name] = BlockParameter.new(

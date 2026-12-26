@@ -24,11 +24,13 @@ module Steep
     #
     # 3. One parameter with trailing comma splats `{|x,| ... }` (`x` is `1`)
     #
-    # The parser has `:procarg0` node for case 1 and `arg` nodes for other cases.
+    # `ParametersNode#rest` is `ImplicitRestNode` for case 3.
     #
     # ### Allows _multiple_ parameter assignments
     #
     class BlockParams
+      extend NodeHelper
+
       # Param object represents a block parameter
       #
       # * `var` is name of the parameter
@@ -41,11 +43,11 @@ module Steep
 
         attr_reader type: AST::Types::t?
 
-        attr_reader value: Parser::AST::Node?
+        attr_reader value: AST::Ruby::Node?
 
-        attr_reader node: Parser::AST::Node
+        attr_reader node: AST::Ruby::Node
 
-        def initialize: (var: Symbol?, type: AST::Types::t?, value: Parser::AST::Node?, node: Parser::AST::Node) -> void
+        def initialize: (var: Symbol?, type: AST::Types::t?, value: AST::Ruby::Node?, node: AST::Ruby::Node) -> void
 
         def ==: (untyped other) -> bool
 
@@ -65,15 +67,15 @@ module Steep
       # end
       # ```
       #
-      # * `#node` is `:mlhs` node or `:procarg0` node
+      # * `#node` is `MultiTargetNode`
       # * Param objects in `#params` don't have `value` because of Ruby syntax rule
       #
       class MultipleParam
-        attr_reader node: Parser::AST::Node
+        attr_reader node: AST::Ruby::MultiTargetNode
 
         attr_reader params: Array[Param | MultipleParam]
 
-        def initialize: (node: Parser::AST::Node, params: Array[Param | MultipleParam]) -> void
+        def initialize: (node: AST::Ruby::MultiTargetNode, params: Array[Param | MultipleParam]) -> void
 
         def ==: (untyped other) -> bool
 
@@ -112,14 +114,37 @@ module Steep
         optional_params: Array[Param],
         rest_param: Param?,
         trailing_params: Array[Param | MultipleParam],
-        block_param: Param?
+        block_param: Param?,
+        ?trailing_comma: bool
       ) -> void
+
+      @trailing_comma: bool
+
+      # Returns `true` if the parameters have a trailing comma, like `|a,|`
+      #
+      def trailing_comma?: () -> bool
 
       def params: () -> Array[Param | MultipleParam]
 
-      def self.from_node: (Parser::AST::Node node, annotations: AST::Annotation::Collection) -> BlockParams
+      # The node of the parameters of a block or a lambda
+      type parameters_node = AST::Ruby::BlockParametersNode | AST::Ruby::NumberedParametersNode | AST::Ruby::ItParametersNode
 
-      def self.from_multiple: (Parser::AST::Node node, AST::Annotation::Collection) -> MultipleParam
+      # The node of a parameter with its name
+      type named_node = AST::Ruby::RequiredParameterNode | AST::Ruby::RestParameterNode | AST::Ruby::BlockParameterNode
+
+      def self.from_node: (parameters_node? node, annotations: AST::Annotation::Collection) -> BlockParams
+
+      # Returns the parameters of a block that has numbered parameters or `it`
+      #
+      def self.implicit_params: (Array[Symbol] names, AST::Ruby::NumberedParametersNode | AST::Ruby::ItParametersNode node, AST::Annotation::Collection) -> BlockParams
+
+      def self.from_named: (named_node node, AST::Annotation::Collection) -> Param
+
+      def self.from_required: (named_node | AST::Ruby::MultiTargetNode node, AST::Annotation::Collection) -> (Param | MultipleParam)
+
+      # Returns the parameters that destructure an argument, `(a, *b, (c, d))`
+      #
+      def self.from_multiple: (AST::Ruby::MultiTargetNode node, AST::Annotation::Collection) -> MultipleParam
 
       def params_type: (?hint: Interface::Function::Params?) -> Interface::Function::Params
 
@@ -147,8 +172,8 @@ module Steep
       # ```ruby
       # foo {|x, y| ... }   # true  (has multiple parameters)
       # foo {|x, *x| ... }  # true  (has normal and rest parameters)
-      # foo {|x,| ... }     # true s(:arg, :x) (has one parameter with trailing comma)
-      # foo {|x| ... }      # false s(:procarg0, s(:arg :x))
+      # foo {|x,| ... }     # true  (has one parameter with trailing comma)
+      # foo {|x| ... }      # false (has one parameter)
       # ```
       #
       def expandable?: () -> bool

@@ -3,6 +3,8 @@ module Steep
     module HoverProvider
 
       class Ruby
+        include NodeHelper
+
         attr_reader :service
 
         def initialize(service:)
@@ -75,56 +77,42 @@ module Steep
             node = result.node
             parents = result.parents
 
-            case node.type
-            when :lvar
-              var_name = node.children[0]
-              context = typing.cursor_context.context or raise
-              var_type = context.type_env[var_name] || AST::Types::Any.instance()
+            case node
+            when AST::Ruby::ArgumentsNode, AST::Ruby::BlockNode
+              # The cursor is between the arguments, or on the parameters or the braces of the block
+              node = parents.fetch(0)
+            when AST::Ruby::ConstantPathWriteNode
+              node = node.target
+            end
 
-              return VariableContent.new(
-                node: node,
-                name: var_name,
-                type: var_type,
-                location: node.location.name # steep:ignore NoMethod
-              )
+            case node
+            when AST::Ruby::LocalVariableReadNode, AST::Ruby::LocalVariableTargetNode
+              return variable_content(node, node.location.expression, typing)
 
-            when :lvasgn
-              var_name, _rhs = node.children
-              context = typing.cursor_context.context or raise
-              type = context.type_env[var_name] || typing.type_of(node: node)
+            when AST::Ruby::LocalVariableWriteNode
+              return variable_content(node, node.location.name, typing)
 
-              return VariableContent.new(
-                node: node,
-                name: var_name,
-                type: type,
-                location: node.location.name # steep:ignore NoMethod
-              )
+            when AST::Ruby::LocalVariableOperatorWriteNode, AST::Ruby::LocalVariableOrWriteNode, AST::Ruby::LocalVariableAndWriteNode
+              position = typing.source.buffer.loc_to_pos([line, column])
+              if position <= node.location.name.end_pos
+                return variable_content(node, node.location.name, typing)
+              end
 
-            when :send, :csend
-              result_node =
-                case parents[0]&.type
-                when :block, :numblock, :itblock
-                  if node == parents.fetch(0).children[0]
-                    parents.fetch(0)
-                  else
-                    node
+            when AST::Ruby::CallNode
+              unless result.node.is_a?(AST::Ruby::BlockNode)
+                case call = typing.call_of(node: node)
+                when TypeInference::MethodCall::Typed, TypeInference::MethodCall::Error
+                  unless call.method_decls.empty?
+                    return MethodCallContent.new(
+                      node: node,
+                      method_call: call,
+                      location: method_name_location(node)
+                    )
                   end
-                else
-                  node
-                end
-
-              case call = typing.call_of(node: result_node)
-              when TypeInference::MethodCall::Typed, TypeInference::MethodCall::Error
-                unless call.method_decls.empty?
-                  return MethodCallContent.new(
-                    node: result_node,
-                    method_call: call,
-                    location: node.location.selector # steep:ignore NoMethod
-                  )
                 end
               end
 
-            when :def, :defs
+            when AST::Ruby::DefNode
               context = typing.cursor_context.context or raise
               method_context = context.method_context
 
@@ -135,12 +123,12 @@ module Steep
                     method_name: method_name_from_method(method_context, builder: context.factory.definition_builder),
                     method_type: method_context.method_type,
                     definition: method_context.method,
-                    location: node.loc.name # steep:ignore NoMethod
+                    location: node.location.name
                   )
                 end
               end
 
-            when :const, :casgn
+            when AST::Ruby::ConstantReadNode, AST::Ruby::ConstantPathNode, AST::Ruby::ConstantWriteNode
               context = typing.cursor_context.context or raise
 
               type = typing.type_of(node: node)
@@ -150,7 +138,7 @@ module Steep
                 entry = context.env.constant_entry(const_name) or return
 
                 return ConstantContent.new(
-                  location: node.location.name, # steep:ignore NoMethod
+                  location: node.is_a?(AST::Ruby::ConstantReadNode) ? node.location.expression : node.location.name,
                   full_name: const_name,
                   type: type,
                   decl: entry
@@ -177,10 +165,9 @@ module Steep
               end
             end
 
-            assertion_node = result.node.node
-            original_node = assertion_node.children[0] or raise
+            assertion_node = result.node.node #: AST::Ruby::TypeAssertionNode
 
-            original_type = typing.type_of(node: original_node)
+            original_type = typing.type_of(node: assertion_node.expression)
             asserted_type = typing.type_of(node: assertion_node)
 
             if original_type != asserted_type
@@ -217,6 +204,15 @@ module Steep
               return nil
             end
           end
+        end
+
+        def variable_content(node, location, typing)
+          name = node.name
+          context = typing.cursor_context.context or raise
+          type = context.type_env[name]
+          type ||= node.is_a?(AST::Ruby::LocalVariableReadNode) ? AST::Types::Any.instance() : typing.type_of(node: node)
+
+          VariableContent.new(node: node, name: name, type: type, location: location)
         end
 
         def type_name_content(environment, type_name, location)

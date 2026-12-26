@@ -16,13 +16,13 @@ module Steep
     # A ruby node is at the cursor position
     #
     class NodeResult
-      attr_reader node: Parser::AST::Node
+      attr_reader node: AST::Ruby::Node
 
       # An array of outer nodes, inner node comes first
       #
-      attr_reader parents: Array[Parser::AST::Node]
+      attr_reader parents: Array[AST::Ruby::Node]
 
-      def initialize: (Parser::AST::Node node, Array[Parser::AST::Node] parents) -> void
+      def initialize: (AST::Ruby::Node node, Array[AST::Ruby::Node] parents) -> void
     end
 
     # Type assertion is at the cursor position
@@ -32,7 +32,7 @@ module Steep
 
       attr_reader assertion: AST::Node::TypeAssertion
 
-      # Outer node result, pointing to the :assertion node
+      # Outer node result, pointing to the `TypeAssertionNode`
       #
       attr_reader node: NodeResult
 
@@ -48,7 +48,7 @@ module Steep
 
       attr_reader application: AST::Node::TypeApplication
 
-      # Outer node result, pointing to the :tapp node
+      # Outer node result, pointing to the `TypeApplicationNode`
       #
       attr_reader node: NodeResult
 
@@ -62,21 +62,21 @@ module Steep
     class AnnotationResult
       attr_reader annotation: AST::Annotation::t
 
-      # Block node that contains the annotation
-      attr_reader block: Parser::AST::Node
+      # The node that has the body with the annotation
+      attr_reader block: AST::Ruby::Node
 
-      # Node result
-      attr_reader node: NodeResult
+      # Node result, `nil` if no node is at the position
+      attr_reader node: NodeResult?
 
-      def initialize: (AST::Annotation::t annotation, NodeResult node, Parser::AST::Node block) -> void
+      def initialize: (AST::Annotation::t annotation, NodeResult? node, AST::Ruby::Node block) -> void
     end
 
     class CommentResult
-      attr_reader comment: Parser::Source::Comment
+      attr_reader comment: AST::Ruby::Comment
 
       attr_reader node: NodeResult?
 
-      def initialize: (Parser::Source::Comment comment, NodeResult? node) -> void
+      def initialize: (AST::Ruby::Comment comment, NodeResult? node) -> void
     end
 
     type attachable_ast = RBS::AST::Ruby::Declarations::t | RBS::AST::Ruby::Members::t
@@ -120,19 +120,11 @@ module Steep
                   | AnnotationResult
                   | CommentResult
 
-      include NodeHelper
-
       attr_reader source: Source
 
       def initialize: (Source) -> void
 
       def find: (Integer line, Integer column) -> result?
-
-      private
-
-      def find_ruby_node_in: (Integer position, Parser::AST::Node?, Array[Parser::AST::Node]) -> NodeResult?
-
-      def ruby_result_from_node: (NodeResult, Integer position) -> result
     end
 
     class Inline

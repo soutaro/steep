@@ -40,13 +40,21 @@ module Steep
 
       private
 
-      def active_parameter_for: (RBS::MethodType?, Array[Parser::AST::Node], Array[Parser::AST::Node]?, Parser::AST::Node) -> Integer?
+      # Returns the nodes from the argument of the call to the innermost node
+      #
+      # Returns an empty array if the innermost node is the call or `ArgumentsNode`, that means the cursor is not on an argument.
+      #
+      def argument_path: (Array[AST::Ruby::Node] nodes, AST::Ruby::CallNode call_node) -> Array[AST::Ruby::Node]
+
+      def active_parameter_for: (RBS::MethodType?, Array[AST::Ruby::Node], Array[AST::Ruby::Node]?, AST::Ruby::CallNode) -> Integer?
 
       def arguments_for: (RBS::MethodType) -> Array[String]
 
-      def last_argument_nodes_for: (argument_nodes: Array[Parser::AST::Node], line: Integer, column: Integer) -> Array[Parser::AST::Node]?
+      # Returns the path to the last argument before the position
+      #
+      def last_argument_nodes_for: (AST::Ruby::CallNode call_node, Array[AST::Ruby::Node] argument_nodes, position: Integer) -> Array[AST::Ruby::Node]?
 
-      def signature_help_for: (Parser::AST::Node, Array[Parser::AST::Node], Array[Parser::AST::Node]?, Typing) -> [Array[Item], Integer?]?
+      def signature_help_for: (AST::Ruby::CallNode, Array[AST::Ruby::Node], Array[AST::Ruby::Node]?, Typing) -> [Array[Item], Integer?]?
 
       def type_check!: (line: Integer, column: Integer) -> Typing
     end

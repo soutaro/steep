@@ -207,30 +207,33 @@ module TestHelper
     assert yield
   end
 
-  def dig(node, *indexes)
-    children = node.is_a?(Array) ? node :  node.children
-
-    case indexes.size
-    when 0
-      node
-    when 1
-      children[indexes.first]
-    else
-      dig(children[indexes.first], *indexes.drop(1))
-    end
-  end
-
-  def lvar_in(node, name)
-    if (node.type == :lvar || node.type == :lvasgn) && node.children[0].name == name
-      return node
-    else
-      node.children.each do |child|
-        if child.is_a?(AST::Node)
-          lvar = lvar_in(child, name)
-          return lvar if lvar
+  # Returns the node found by following the path from the node
+  #
+  # A symbol in the path is the name of the attribute. An integer is the index in the statements, the arguments, or the array.
+  #
+  # ```ruby
+  # dig(source.node, 1, :value, :arguments, 0)     # The first argument of the call that is assigned in the second statement
+  # ```
+  #
+  def dig(node, *path)
+    path.inject(node) do |node, key|
+      case key
+      when Symbol
+        node.public_send(key)
+      else
+        case node
+        when Array
+          node.fetch(key)
+        when Steep::AST::Ruby::ProgramNode
+          node.statements.body.fetch(key)
+        when Steep::AST::Ruby::StatementsNode
+          node.body.fetch(key)
+        when Steep::AST::Ruby::ArgumentsNode
+          node.arguments.fetch(key)
+        else
+          raise "Unexpected index for #{node.type}: #{key}"
         end
       end
-      nil
     end
   end
 

@@ -1,5 +1,17 @@
+use Steep::AST::Ruby::*
+
 module Steep
   module ModuleHelper
+    # What qualifies the name of a constant
+    #
+    # * `nil` if the constant is not qualified, like `Foo`
+    # * `:root` if the constant is qualified with nothing, like `::Foo`
+    # * The node of the parent, like `Foo` of `Foo::Bar`
+    #
+    type constant_parent = Node | :root | nil
+
+    def constant_parent: (Node) -> (Node | :root | nil)
+
     # Translate a *const* node to a type name if possible
     #
     # ```ruby
@@ -7,10 +19,10 @@ module Steep
     # foo::Bar     # => nil
     # ```
     #
-    def module_name_from_node: (Parser::AST::Node? parent_node, Symbol constant_name) -> RBS::TypeName?
+    def module_name_from_node: (constant_parent parent_node, Symbol constant_name) -> RBS::TypeName?
 
     # Translate a *const* node to a namespace if possible
-    # 
-    def namespace_from_node: (Parser::AST::Node? node) -> RBS::Namespace?
+    #
+    def namespace_from_node: (constant_parent node) -> RBS::Namespace?
   end
 end

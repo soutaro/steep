@@ -4,21 +4,15 @@ class NodeHelperTest < Minitest::Test
   include Steep
   include TestHelper
   include FactoryHelper
-
-  # `NodeHelper` has `test_*` methods, which are run as tests if the module is included in the test class
-  class Helper
-    include Steep::NodeHelper
-  end
+  include Steep::NodeHelper
 
   # Returns the sources of the `break` and `next` nodes that jump from the block of the first line
   def jump_sources(ruby)
     with_factory do |factory|
       source = parse_ruby(ruby, factory: factory)
-      node = source.node or raise
-      node.type == :block or raise
-      body = node.children[2] or raise
+      body = dig(source.node, 0, :block, :body)
 
-      Helper.new.each_jump_node(body).map { _1.location.expression.source }
+      each_jump_node(body).map { _1.location.expression.source }
     end
   end
 
