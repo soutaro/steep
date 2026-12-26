@@ -36,6 +36,15 @@ class AnnotationParsingTest < Minitest::Test
     end
   end
 
+  def test_var_type_annotation_underscore_prefix
+    with_factory do |factory|
+      annot = parse_annotation("@type var _foo: Bar", factory: factory)
+      assert_instance_of Annotation::VarType, annot
+      assert_equal :_foo, annot.name
+      assert_equal Types::Name.new_instance(name: :Bar), annot.type
+    end
+  end
+
   def test_method_annotation
     with_factory do |factory|
       annot = parse_annotation("@type method foo: (Bar) -> Baz", factory: factory)

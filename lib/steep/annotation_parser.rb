@@ -1,6 +1,6 @@
 module Steep
   class AnnotationParser
-    VAR_NAME = /[a-z][A-Za-z0-9_]*/
+    VAR_NAME = /[a-z_][A-Za-z0-9_]*/
     METHOD_NAME = Regexp.union(
       /[^.:\s]+/
     )
