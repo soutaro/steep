@@ -46,4 +46,6 @@ class ServerTypeCheckControllerTest < Minitest::Test
   def test_declaration_changes: () -> untyped
 
   def test_file_changes: () -> untyped
+
+  def test_file_changes__signature_loaded_as_library: () -> untyped
 end
