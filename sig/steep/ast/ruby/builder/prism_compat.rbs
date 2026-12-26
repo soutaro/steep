@@ -1,0 +1,40 @@
+module Steep
+  module AST
+    module Ruby
+      class Builder
+        # The methods that return the locations of the Prism nodes, with Prism 1 and 2
+        #
+        # Prism 2 renamed some of the locations, and added the ones that Prism 1 doesn't have.
+        # A method is named after the node and the name in Prism 2.
+        #
+        module PrismCompat
+          READERS: Array[[Symbol, Class, Symbol, Symbol]]
+
+          def in_node_in_keyword_loc: (Prism::InNode node) -> Prism::Location
+
+          def in_node_then_keyword_loc: (Prism::InNode node) -> Prism::Location?
+
+          def match_predicate_node_keyword_loc: (Prism::MatchPredicateNode node) -> Prism::Location
+
+          def unless_node_unless_keyword_loc: (Prism::UnlessNode node) -> Prism::Location
+
+          def until_node_until_keyword_loc: (Prism::UntilNode node) -> Prism::Location
+
+          def until_node_end_keyword_loc: (Prism::UntilNode node) -> Prism::Location?
+
+          def when_node_when_keyword_loc: (Prism::WhenNode node) -> Prism::Location
+
+          def while_node_while_keyword_loc: (Prism::WhileNode node) -> Prism::Location
+
+          def while_node_end_keyword_loc: (Prism::WhileNode node) -> Prism::Location?
+
+          # The location of the content of a symbol, which is empty for `:""`
+          def symbol_node_content_loc: (Prism::SymbolNode node) -> Prism::Location
+
+          # The location of `super`
+          def forwarding_super_node_keyword_loc: (Prism::ForwardingSuperNode node) -> Prism::Location
+        end
+      end
+    end
+  end
+end
