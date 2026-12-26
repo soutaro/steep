@@ -317,9 +317,12 @@ module Steep
 
           project.targets.each do |target|
             Steep.logger.tagged "#{target.name}" do
-              # Load signatures from all project targets but `#unreferenced` ones
+              library_paths = signature_services.fetch(target.name).env_rbs_paths
+
+              # Load signatures from all project targets but `#unreferenced` ones, and the ones the target loads as libraries
               target_changes = changes.select do |path, _|
                 signature_target = signature_targets.fetch(path, nil) or next
+                next if library_paths.include?(project.absolute_path(path))
                 signature_target == target || !signature_target.unreferenced
               end
 

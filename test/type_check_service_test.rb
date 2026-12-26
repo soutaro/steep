@@ -3,9 +3,14 @@ require_relative "test_helper"
 class TypeCheckServiceTest < Minitest::Test
   include Steep
   include TestHelper
+  include ShellHelper
 
   ContentChange = Services::ContentChange
   TypeCheckService = Services::TypeCheckService
+
+  def dirs
+    @dirs ||= []
+  end
 
   def project
     @project ||= Project.new(steepfile_path: Pathname.pwd + "Steepfile").tap do |project|
@@ -151,6 +156,48 @@ class TypeCheckServiceTest < Minitest::Test
     assert_equal({ test: Set[Pathname("sig/core.rbs")] }, paths)
     assert_same test, service.signature_services.fetch(:test)
     assert_equal ["() -> ::B"], method_types(test, "::M::A", :foo)
+  end
+
+  def test_update__signature_loaded_as_library
+    in_tmpdir do
+      (current_dir + "gems/a/0").mkpath
+      (current_dir + "gems/a/0/a.rbs").write("type a = Integer\n")
+
+      [[:a, :b], [:b, :a]].each do |names|
+        project = Project.new(steepfile_path: current_dir + "Steepfile")
+        Project::DSL.eval(project) do
+          names.each do |name|
+            target name do
+              case name
+              when :a
+                signature "gems/a/0"
+              when :b
+                repo_path "gems"
+                library "a"
+                signature "sig"
+              end
+            end
+          end
+        end
+
+        service = Services::TypeCheckService.new(project: project)
+        service.update(changes: {
+          Pathname("gems/a/0/a.rbs") => [ContentChange.string("type a = Integer\n")],
+          Pathname("sig/b.rbs") => [ContentChange.string("type b = a\n")]
+        })
+
+        a = service.signature_services.fetch(:a)
+        b = service.signature_services.fetch(:b)
+
+        # `b` has the file as a library, and doesn't load it again as a signature of `a`
+        assert_equal [Pathname("gems/a/0/a.rbs"), Pathname("sig/b.rbs")], a.files.keys.sort
+        assert_equal [Pathname("sig/b.rbs")], b.files.keys
+        refute_nil a.current_subtyping
+        refute_nil b.current_subtyping
+        assert_operator a.latest_env.type_alias_decls, :key?, RBS::TypeName.parse("::a")
+        assert_operator b.latest_env.type_alias_decls, :key?, RBS::TypeName.parse("::a")
+      end
+    end
   end
 
   def test_update_file__signature

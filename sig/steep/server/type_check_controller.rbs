@@ -244,6 +244,9 @@ module Steep
       #
       def pop_declaration_changes: () -> Set[Pathname]
 
+      # Returns `true` if the path is an RBS file of a library, but not a signature file of a target that doesn't load the library
+      def library_path?: (Pathname path) -> bool
+
       def code_path?: (Pathname path) -> bool
 
       def signature_path?: (Pathname path) -> bool

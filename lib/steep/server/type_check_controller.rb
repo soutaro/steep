@@ -258,7 +258,7 @@ module Steep
       end
 
       def push_file_change(path, update)
-        return if files.library_path?(path)
+        return if library_path?(path)
 
         relative_path = project.relative_path(path)
         content = file_contents[relative_path]
@@ -311,6 +311,14 @@ module Steep
         changes
       end
 
+      def library_path?(path)
+        return false unless files.library_path?(path)
+
+        # A signature file of a target may be loaded as a library by the other targets
+        target = project.target_for_signature_path(path) or return true
+        files.each_library_path(target).include?(path)
+      end
+
       def code_path?(path)
         files.source_paths.registered_path?(path) || project.target_for_source_path(path) != nil
       end
@@ -329,7 +337,7 @@ module Steep
       end
 
       def add_dirty_code_path(path, update = nil)
-        return if files.library_path?(path)
+        return if library_path?(path)
         if code_path?(path)
           files.add_path(path)
           dirty_code_paths << path
@@ -338,7 +346,7 @@ module Steep
       end
 
       def add_dirty_signature_path(path, update = nil)
-        return if files.library_path?(path)
+        return if library_path?(path)
         if signature_path?(path)
           files.add_path(path)
           dirty_signature_paths << path
@@ -347,7 +355,7 @@ module Steep
       end
 
       def add_dirty_inline_path(path, update)
-        return if files.library_path?(path)
+        return if library_path?(path)
         if inline_path?(path)
           files.add_path(path)
           dirty_inline_paths << path
