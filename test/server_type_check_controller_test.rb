@@ -810,4 +810,40 @@ end
       assert_empty controller.pop_file_changes
     end
   end
+
+  def test_file_changes__signature_loaded_as_library
+    in_tmpdir do
+      project = Project.new(steepfile_path: current_dir + "Steepfile")
+      Project::DSL.eval(project) do
+        target :a do
+          signature "gems/a/0"
+        end
+
+        target :b do
+          repo_path "gems"
+          library "a"
+          signature "sig"
+        end
+      end
+
+      (current_dir + "gems/a/0").mkpath
+      (current_dir + "gems/a/0/a.rbs").write("module A\nend\n")
+      (current_dir + "sig").mkdir
+      (current_dir + "sig/b.rbs").write("module B\nend\n")
+
+      controller = Server::TypeCheckController.new(project: project)
+      controller.load(command_line_args: []) {}
+
+      assert_includes controller.files.library_paths.fetch(:b), current_dir + "gems/a/0/a.rbs"
+
+      changes = controller.pop_file_changes
+      assert_equal ["module A\nend\n"], changes.fetch(Pathname("gems/a/0/a.rbs")).map(&:text)
+
+      controller.add_dirty_signature_path(current_dir + "gems/a/0/a.rbs", "module A\n  VERSION: String\nend\n")
+      changes = controller.pop_file_changes
+      assert_equal ["module A\n  VERSION: String\nend\n"], changes.fetch(Pathname("gems/a/0/a.rbs")).map(&:text)
+      request = controller.make_request(progress: nil) or raise
+      assert_includes request.signature_paths, [:a, current_dir + "gems/a/0/a.rbs"]
+    end
+  end
 end
