@@ -215,6 +215,12 @@ module Steep
       #
       @environment_generation: Integer
 
+      # True once a request has read the index, so the entries of the RBS files must be kept up to date
+      @rbs_index_built: bool
+
+      # The targets whose RBS files are all indexed
+      @rbs_indexed_targets: Set[Symbol]
+
       # The retired workers told to exit, until their pipes are closed
       attr_reader exiting_workers: Set[WorkerProcess]
 
@@ -326,25 +332,34 @@ module Steep
       #
       def dispatch_typecheck_jobs: () -> void
 
-      # Indexes every library RBS file in every target that loads it, on the environment thread
+      # Builds the entries of every RBS file of the project and the libraries in the targets that are loaded and not indexed yet
       #
-      # Called on `initialize`, after the RBS files of the project: the libraries take longer, and the interactions run
-      # in between.
+      # Called on the main loop by the requests reading the entries, and by the job `update_environments` enqueues. Once
+      # a request has called it, `update_environments` indexes the changed files.
       #
-      def index_library_signatures: () -> void
+      def ensure_rbs_index: () -> void
 
       # Collects the entries of the declarations in the files, as the target name and the absolute path, from the
       # environments, and hands them to the main loop to store in the database
       #
-      # Runs on the environment thread. The files of a target whose signatures failed to load are skipped: the index
-      # of the last loaded signatures would have stale locations.
+      # Runs on the environment thread.
       #
       def index_signatures: (Services::TypeCheckService service, Array[[Symbol, Pathname]] target_files) -> void
+
+      # Collects the entries of the declarations in the files from the latest environments
+      #
+      # The files of a target whose signatures failed to load are skipped: the index of the last loaded signatures would
+      # have stale locations.
+      #
+      def rbs_index_updates: (Services::TypeCheckService service, Array[[Symbol, Pathname]] target_files) -> Array[[Symbol, Pathname, Array[TypeCheckDatabase::Entry]]]
 
       # Updates the environments with the changes, and indexes the RBS files and inline RBS sources among them
       #
       # The files whose type names are resolved to different names with the changes are indexed too, because the entries
       # have the resolved names of the references.
+      #
+      # Does nothing more than updating the environments until a request has built the index. After that, enqueues the
+      # job to index the targets that became loaded.
       #
       # Runs on the environment thread.
       #

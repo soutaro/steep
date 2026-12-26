@@ -246,6 +246,8 @@ module Steep
         @start_type_checking_queue = DelayQueue.new(delay: 0.3)
         @type_check_database = TypeCheckDatabase.new()
         @goto_resolver = GotoResolver.new(database: @type_check_database)
+        @rbs_index_built = false
+        @rbs_indexed_targets = Set[]
       end
 
       def start
@@ -396,9 +398,6 @@ module Steep
             launcher.start(service)
           end
           start_worker_threads()
-
-          signature_files = signature_files_in(changes)
-          environment_queue << -> { index_signatures(service, signature_files) }
         end
       end
 
@@ -521,8 +520,6 @@ module Steep
         reset_project_file_mtimes()
 
         start_workers(progress)
-
-        index_library_signatures()
 
         progress.end()
 
@@ -721,6 +718,7 @@ module Steep
 
         when "workspace/symbol"
           query = message[:params][:query] #: String
+          ensure_rbs_index()
           enqueue_write_job SendMessageJob.to_client(message: { id: id, result: workspace_symbol_result(query) })
 
         when CustomMethods::Stats::METHOD
@@ -752,6 +750,7 @@ module Steep
           run_interaction(message, interaction) do |result|
             # The symbols are looked up in the database, on the main loop
             job_queue << -> do
+              ensure_rbs_index()
               links =
                 if result
                   goto_resolver.goto(kind: kind, from: from, result: result)
@@ -772,6 +771,7 @@ module Steep
 
         when CustomMethods::Query__Definition::METHOD
           params = message[:params] #: CustomMethods::Query__Definition::params
+          ensure_rbs_index()
           enqueue_write_job SendMessageJob.to_client(
             message: CustomMethods::Query__Definition.response(message[:id], goto_resolver.query_definition(params[:name]))
           )
@@ -993,42 +993,38 @@ module Steep
         end
       end
 
-      def index_library_signatures
+      def ensure_rbs_index
         service = controller.type_check_service or return
 
-        library_files = [] #: Array[[Symbol, Pathname]]
-        project.targets.each do |target|
+        @rbs_index_built = true
+
+        targets = project.targets.select do |target|
+          !@rbs_indexed_targets.include?(target.name) &&
+            service.signature_services.fetch(target.name).status.is_a?(Services::SignatureService::LoadedStatus)
+        end
+        return if targets.empty?
+
+        files = [] #: Array[[Symbol, Pathname]]
+        targets.each do |target|
           controller.files.each_library_path(target) do |path|
-            library_files << [target.name, path]
+            files << [target.name, path]
+          end
+        end
+        [controller.files.signature_paths, controller.files.inline_paths].each do |paths|
+          paths.each_project_path do |path, target, _|
+            files << [target.name, path] if targets.include?(target)
           end
         end
 
-        environment_queue << -> { index_signatures(service, library_files) }
+        rbs_index_updates(service, files).each do |target_name, path, entries|
+          type_check_database.update_rbs(path: path, target: target_name, entries: entries)
+          @rbs_indexed_targets << target_name
+        end
       end
 
       def index_signatures(service, target_files)
-        return if target_files.empty?
-
-        updates = [] #: Array[[Symbol, Pathname, Array[TypeCheckDatabase::Entry]]]
-
-        target_files.group_by { |target_name, _| target_name }.each do |target_name, files|
-          signature_service = service.signature_services.fetch(target_name)
-
-          # The index of the last loaded signatures would have stale locations
-          next unless signature_service.status.is_a?(Services::SignatureService::LoadedStatus)
-
-          # The buffer of a library file is named by its absolute path, and the one of a project file by its relative path
-          buffer_paths = files.to_h do |_, path|
-            [signature_service.env_rbs_paths.include?(path) ? path : project.relative_path(path), path]
-          end #: Hash[Pathname, Pathname]
-
-          Steep.measure("Indexing #{files.size} files of #{target_name}") do
-            entries = TypeCheckDatabase.rbs_entries_by_path(signature_service.latest_env, paths: Set.new(buffer_paths.each_key))
-            buffer_paths.each do |buffer_path, path|
-              updates << [target_name, path, entries.fetch(buffer_path, [])]
-            end
-          end
-        end
+        updates = rbs_index_updates(service, target_files)
+        return if updates.empty?
 
         job_queue << -> do
           updates.each do |target_name, path, entries|
@@ -1037,6 +1033,33 @@ module Steep
         end
       rescue ClosedQueueError
         # The main loop has stopped
+      end
+
+      def rbs_index_updates(service, target_files)
+        updates = [] #: Array[[Symbol, Pathname, Array[TypeCheckDatabase::Entry]]]
+
+        target_files.group_by { |target_name, _| target_name }.each do |target_name, files|
+          signature_service = service.signature_services.fetch(target_name)
+
+          # The status is read once: the environment thread may change it while the main loop builds the index
+          status = signature_service.status
+          # The index of the last loaded signatures would have stale locations
+          next unless status.is_a?(Services::SignatureService::LoadedStatus)
+
+          # The buffer of a library file is named by its absolute path, and the one of a project file by its relative path
+          buffer_paths = files.to_h do |_, path|
+            [signature_service.env_rbs_paths.include?(path) ? path : project.relative_path(path), path]
+          end #: Hash[Pathname, Pathname]
+
+          Steep.measure("Indexing #{files.size} files of #{target_name}") do
+            entries = TypeCheckDatabase.rbs_entries_by_path(status.builder.env, paths: Set.new(buffer_paths.each_key))
+            buffer_paths.each do |buffer_path, path|
+              updates << [target_name, path, entries.fetch(buffer_path, [])]
+            end
+          end
+        end
+
+        updates
       end
 
       def send_typecheck_job(worker, request, job)
@@ -1341,7 +1364,14 @@ module Steep
         resolved_paths = Steep.measure("Updating the environments with #{changes.size} files") do
           service.update(changes: changes)
         end
+        return unless @rbs_index_built
+
         index_signatures(service, signature_files | resolved_signature_files(resolved_paths))
+
+        # A target that was not loaded when the index was built is indexed on the main loop
+        job_queue << -> { ensure_rbs_index() }
+      rescue ClosedQueueError
+        # The main loop has stopped
       end
 
       def resolved_signature_files(resolved_paths)

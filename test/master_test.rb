@@ -104,8 +104,12 @@ end
       # The worker has the files, and receives nothing
       assert_empty flush_queue(master.write_queue).select { _1.dest == worker }
 
-      # The environment thread indexes the RBS files of the project, and then the libraries
+      # The RBS files are not indexed until a request reads them
       run_environment_jobs(master)
+      assert_empty master.type_check_database.definitions("::Customer")
+      assert_empty master.type_check_database.definitions("::String")
+
+      index_rbs(master)
       assert_equal [[current_dir + "sig/customer.rbs", 0]], master.type_check_database.definitions("::Customer").map { [_1.path, _1.start_line] }
       refute_empty master.type_check_database.definitions("::String")
 
@@ -313,6 +317,7 @@ end
 
   def test_refork_workers_on_signature_change
     with_forked_master do |master, launcher, workers|
+      index_rbs(master)
       assert_equal [workers[0]], master.typecheck_workers
 
       # A type check job is in flight on the worker
@@ -408,6 +413,7 @@ end
 
   def test_keep_workers_on_signature_change_without_declarations
     with_forked_master do |master, launcher, workers|
+      index_rbs(master)
       path = current_dir + "sig/customer.rbs"
 
       # A change that leaves the declarations as they are keeps the workers, and the file goes to a worker with its
@@ -803,14 +809,22 @@ end
   #
   # @rbs (Server::Master) -> void
   def run_environment_jobs(master)
-    until master.environment_queue.empty?
-      master.environment_queue.pop.call
-    end
+    until master.environment_queue.empty? && master.job_queue.empty?
+      master.environment_queue.pop.call until master.environment_queue.empty?
 
-    until master.job_queue.empty?
-      job = master.job_queue.pop
-      job.call if job.is_a?(Proc)
+      until master.job_queue.empty?
+        job = master.job_queue.pop
+        job.call if job.is_a?(Proc)
+      end
     end
+  end
+
+  # Builds the RBS index, which the first request reading it triggers
+  #
+  # @rbs (Server::Master master) -> void
+  def index_rbs(master)
+    master.process_message_from_client({ id: "index-rbs", method: "workspace/symbol", params: { query: "" } })
+    flush_queue(master.write_queue)
   end
 
   # A master with the project loaded, and no worker
@@ -2109,7 +2123,7 @@ end
       master.process_message_from_client({ id: "initialize", method: "initialize", params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS })
       flush_queue(master.write_queue)
 
-      # Nothing is found until the workers index the RBS files
+      # The first request builds the RBS index, and nothing is found in the empty project
       master.process_message_from_client({ id: "symbol-1", method: "workspace/symbol", params: { query: "Customer" } })
       response = flush_queue(master.write_queue).find { _1.message[:id] == "symbol-1" } or raise
       assert_empty response.message[:result]
@@ -2518,7 +2532,7 @@ end
     end
   end
 
-  def test_index_on_initialize
+  def test_index_on_first_request
     in_tmpdir do
       steepfile = current_dir + "Steepfile"
       steepfile.write(<<-EOF)
@@ -2551,21 +2565,261 @@ end
 
       master.process_message_from_client({ id: "initialize", method: "initialize", params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS })
 
-      # The environment thread indexes the RBS files of the project in their targets, and every library RBS file in every target
+      # Nothing is indexed at start up
       assert_empty flush_queue(master.write_queue).select { _1.message[:method] == TypeCheck__File::METHOD }
-      assert_equal 2, master.environment_queue.size
+      assert_equal 1, master.environment_queue.size
       run_environment_jobs(master)
 
       database = master.type_check_database
+      assert_empty database.definitions("::Customer")
+      assert_empty database.definitions("::String")
+
+      # The first request reading the RBS entries indexes the RBS files of the project in their targets, and every library RBS file in every target
+      master.process_message_from_client({ id: "symbol", method: "workspace/symbol", params: { query: "Customer" } })
+      response = flush_queue(master.write_queue).find { _1.message[:id] == "symbol" } or raise
+      assert_equal ["Customer"], response.message[:result].map(&:name)
+
       assert_equal [[current_dir + "sig/customer.rbs", :rbs, 0]], database.definitions("::Customer").map { [_1.path, _1.source, _1.start_line] }
       refute database.checked?(current_dir + "sig/customer.rbs")
 
       assert_includes database.definitions("::String").map(&:path), RBS::EnvironmentLoader::DEFAULT_CORE_ROOT + "string.rbs"
 
+      master.process_message_from_client({ id: "symbol-string", method: "workspace/symbol", params: { query: "String" } })
+      response = flush_queue(master.write_queue).find { _1.message[:id] == "symbol-string" } or raise
+      assert_includes response.message[:result].map(&:name), "String"
+
       master.process_message_from_client({ id: "definition", method: Query__Definition::METHOD, params: { name: "::Customer" } })
       response = flush_queue(master.write_queue).find { _1.message[:id] == "definition" } or raise
       assert_equal "type_name", response.message[:result][:kind]
       assert_equal [PathHelper.to_uri(current_dir + "sig/customer.rbs").to_s], response.message[:result][:locations].map { _1[:uri] }
+    end
+  end
+
+  def test_index_request_before_initial_environment_update
+    in_tmpdir do
+      steepfile = current_dir + "Steepfile"
+      steepfile.write(<<-EOF)
+target :lib do
+  check "lib"
+  signature "sig"
+end
+      EOF
+
+      (current_dir + "lib").mkpath
+      (current_dir + "sig").mkpath
+      (current_dir + "lib/customer.rb").write("class Customer\nend\n")
+      (current_dir + "sig/customer.rbs").write("class Customer\nend\n")
+
+      project = Project.new(steepfile_path: steepfile)
+      Project::DSL.parse(project, steepfile.read)
+
+      worker = Server::WorkerProcess.new(reader: nil, writer: nil, stderr: nil, wait_thread: nil, name: "test")
+
+      master = Server::Master.new(
+        project: project,
+        reader: worker_reader,
+        writer: worker_writer,
+        launcher: WorkersLauncher.new(worker)
+      )
+      master.typecheck_automatically = false
+
+      master.process_message_from_client({ id: "initialize", method: "initialize", params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS })
+      flush_queue(master.write_queue)
+
+      # The first request arrives before the environment thread loads the files of the project
+      index_rbs(master)
+      assert_equal 1, master.environment_queue.size
+
+      run_environment_jobs(master)
+      database = master.type_check_database
+      assert_equal [[current_dir + "sig/customer.rbs", 0]], database.definitions("::Customer").map { [_1.path, _1.start_line] }
+      refute_empty database.definitions("::String")
+    end
+  end
+
+  def test_goto_definition_builds_index
+    in_tmpdir do
+      steepfile = current_dir + "Steepfile"
+      steepfile.write(<<-EOF)
+target :lib do
+  check "lib"
+  signature "sig"
+end
+      EOF
+      (current_dir + "lib").mkpath
+      (current_dir + "sig").mkpath
+      (current_dir + "lib/customer.rb").write("Customer.new.name\n")
+      (current_dir + "sig/customer.rbs").write("class Customer\n  def name: () -> String\nend\n")
+
+      master = master_for_interaction(steepfile)
+
+      master.process_message_from_client(
+        {
+          method: "textDocument/definition",
+          id: "definition_id",
+          params: {
+            textDocument: { uri: "#{file_scheme}#{current_dir}/lib/customer.rb" },
+            position: { line: 0, character: 14 }
+          }
+        }
+      )
+      run_environment_jobs(master)
+
+      response = flush_queue(master.write_queue).find { _1.message[:id] == "definition_id" } or raise
+      assert_equal ["#{file_scheme}#{current_dir}/sig/customer.rbs"], response.message[:result].map { _1[:uri] }
+    end
+  end
+
+  def test_query_definition_builds_index
+    in_tmpdir do
+      steepfile = current_dir + "Steepfile"
+      steepfile.write(<<-EOF)
+target :lib do
+  check "lib"
+  signature "sig"
+end
+      EOF
+      (current_dir + "lib").mkpath
+      (current_dir + "sig").mkpath
+      (current_dir + "sig/customer.rbs").write("class Customer\nend\n")
+
+      project = Project.new(steepfile_path: steepfile)
+      Project::DSL.parse(project, steepfile.read)
+      master = Server::Master.new(
+        project: project,
+        reader: worker_reader,
+        writer: worker_writer,
+        launcher: WorkersLauncher.new(Server::WorkerProcess.new(reader: nil, writer: nil, stderr: nil, wait_thread: nil, name: "test"))
+      )
+      master.typecheck_automatically = false
+      master.process_message_from_client({ id: "initialize", method: "initialize", params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS })
+      flush_queue(master.write_queue)
+      run_environment_jobs(master)
+
+      master.process_message_from_client({ id: "definition", method: Query__Definition::METHOD, params: { name: "::Customer" } })
+      response = flush_queue(master.write_queue).find { _1.message[:id] == "definition" } or raise
+      assert_equal [PathHelper.to_uri(current_dir + "sig/customer.rbs").to_s], response.message[:result][:locations].map { _1[:uri] }
+    end
+  end
+
+  def test_index_target_loaded_after_first_index_request
+    in_tmpdir do
+      steepfile = current_dir + "Steepfile"
+      steepfile.write(<<-EOF)
+target :lib do
+  check "lib"
+  signature "sig"
+end
+      EOF
+
+      (current_dir + "lib").mkpath
+      (current_dir + "sig").mkpath
+      (current_dir + "lib/customer.rb").write("class Customer\nend\n")
+      (current_dir + "sig/customer.rbs").write("class Customer\nend\n")
+      (current_dir + "sig/broken.rbs").write("class Broken\n")
+
+      project = Project.new(steepfile_path: steepfile)
+      Project::DSL.parse(project, steepfile.read)
+
+      worker = Server::WorkerProcess.new(reader: nil, writer: nil, stderr: nil, wait_thread: nil, name: "test")
+
+      master = Server::Master.new(
+        project: project,
+        reader: worker_reader,
+        writer: worker_writer,
+        launcher: WorkersLauncher.new(worker)
+      )
+      master.typecheck_automatically = false
+
+      master.process_message_from_client({ id: "initialize", method: "initialize", params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS })
+      flush_queue(master.write_queue)
+      run_environment_jobs(master)
+
+      # The signatures of the target have a syntax error, so nothing is indexed
+      index_rbs(master)
+      database = master.type_check_database
+      assert_empty database.definitions("::Customer")
+      assert_empty database.definitions("::String")
+
+      master.controller.push_file_change(current_dir + "sig/broken.rbs", "class Broken\nend\n")
+      master.process_message_from_client({
+        id: "check",
+        method: TypeCheck::METHOD,
+        params: {
+          library_paths: [],
+          signature_paths: [["lib", (current_dir + "sig/broken.rbs").to_s]],
+          code_paths: [],
+          inline_paths: []
+        }
+      })
+      flush_queue(master.write_queue)
+      run_environment_jobs(master)
+
+      # The files that didn't change are indexed too, once the target is loaded
+      assert_equal [[current_dir + "sig/customer.rbs", 0]], database.definitions("::Customer").map { [_1.path, _1.start_line] }
+      assert_equal [[current_dir + "sig/broken.rbs", 0]], database.definitions("::Broken").map { [_1.path, _1.start_line] }
+      refute_empty database.definitions("::String")
+    end
+  end
+
+  def test_signature_change_before_first_index_request
+    in_tmpdir do
+      steepfile = current_dir + "Steepfile"
+      steepfile.write(<<-EOF)
+target :lib do
+  check "lib"
+  signature "sig"
+end
+      EOF
+
+      (current_dir + "lib").mkpath
+      (current_dir + "sig").mkpath
+      (current_dir + "lib/customer.rb").write("class Customer\nend\n")
+      (current_dir + "sig/customer.rbs").write("class Customer\nend\n")
+
+      project = Project.new(steepfile_path: steepfile)
+      Project::DSL.parse(project, steepfile.read)
+
+      worker = Server::WorkerProcess.new(reader: nil, writer: nil, stderr: nil, wait_thread: nil, name: "test")
+
+      master = Server::Master.new(
+        project: project,
+        reader: worker_reader,
+        writer: worker_writer,
+        launcher: WorkersLauncher.new(worker)
+      )
+      master.typecheck_automatically = false
+
+      master.process_message_from_client({ id: "initialize", method: "initialize", params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS })
+      flush_queue(master.write_queue)
+      run_environment_jobs(master)
+
+      master.controller.push_file_change(current_dir + "sig/customer.rbs", "class Customer\n  def name: () -> String\nend\n")
+      master.process_message_from_client({
+        id: "check",
+        method: TypeCheck::METHOD,
+        params: {
+          library_paths: [],
+          signature_paths: [["lib", (current_dir + "sig/customer.rbs").to_s]],
+          code_paths: [],
+          inline_paths: []
+        }
+      })
+      flush_queue(master.write_queue)
+      run_environment_jobs(master)
+
+      # Updating the environments doesn't index the RBS files while no request reads them
+      database = master.type_check_database
+      assert_empty database.definitions("::Customer")
+      assert_empty database.definitions("::Customer#name")
+      assert_empty database.definitions("::String")
+
+      # The first request reads the changed declarations and the libraries from the latest environments
+      master.process_message_from_client({ id: "symbol", method: "workspace/symbol", params: { query: "Customer" } })
+      response = flush_queue(master.write_queue).find { _1.message[:id] == "symbol" } or raise
+      assert_equal ["#name", "Customer"], response.message[:result].map(&:name)
+      assert_equal [[current_dir + "sig/customer.rbs", 1]], database.definitions("::Customer#name").map { [_1.path, _1.start_line] }
+      refute_empty database.definitions("::String")
     end
   end
 
@@ -2601,6 +2855,7 @@ end
       master.process_message_from_client({ id: "initialize", method: "initialize", params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS })
       flush_queue(master.write_queue)
       run_environment_jobs(master)
+      index_rbs(master)
 
       master.controller.push_file_change(current_dir + "sig/customer.rbs", "class Customer\n  def name: () -> String\nend\n")
       master.controller.push_file_change(current_dir + "sig/account.rbs", "class Account\n  def id: () -> Integer\nend\n")
@@ -2670,6 +2925,7 @@ end
       master.process_message_from_client({ id: "initialize", method: "initialize", params: DEFAULT_CLI_LSP_INITIALIZE_PARAMS })
       flush_queue(master.write_queue)
       run_environment_jobs(master)
+      index_rbs(master)
 
       database = master.type_check_database
       references = -> (name) { database.references(name).map { [_1.path, _1.start_line] } }
@@ -2806,6 +3062,7 @@ end
       end
       flush_queue(master.write_queue)
       run_environment_jobs(master)
+      index_rbs(master)
 
       # A change that leaves the declarations as they are is not broadcast: the file goes to a worker with its job, and the
       # worker validates the content without updating its environments
