@@ -1035,7 +1035,7 @@ module Steep
                 if method_name.method_name == :equal?
                   AST::Types::Logic::ReceiverIdenticalToArg.instance()
                 else
-                  AST::Types::Logic::ReceiverIsArg.instance()
+                  AST::Types::Logic::ReceiverEqualsArg.instance()
                 end
               return method_type.with(
                 type: method_type.type.with(

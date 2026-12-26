@@ -3411,6 +3411,107 @@ class TypeCheckTest < Minitest::Test
     )
   end
 
+  def test_type_narrowing__class_object_equality
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class A
+            def klass: () -> Class
+            def mod: () -> Module
+            def value: () -> (String | Integer)
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          # @type method test: (A) -> void
+          def test(a)
+            k = a.klass
+            if k.eql?(String)
+              k.instance_methods
+            else
+              k.instance_methods
+            end
+
+            k = a.klass
+            if k.equal?(String)
+              k.instance_methods
+            else
+              k.instance_methods
+            end
+
+            m = a.mod
+            if m.eql?(Kernel)
+              m.instance_methods
+            else
+              m.instance_methods
+            end
+
+            # `v` is not narrowed to an instance of `String`, because it is compared with the class object
+            v = a.value
+            if v.eql?(String)
+              v.unknown
+            else
+              v.unknown
+            end
+
+            v = a.value
+            if v == String
+              v.unknown
+            else
+              v.unknown
+            end
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics:
+          - range:
+              start:
+                line: 27
+                character: 6
+              end:
+                line: 27
+                character: 13
+            severity: ERROR
+            message: Type `(::String | ::Integer)` does not have method `unknown`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 29
+                character: 6
+              end:
+                line: 29
+                character: 13
+            severity: ERROR
+            message: Type `(::String | ::Integer)` does not have method `unknown`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 34
+                character: 6
+              end:
+                line: 34
+                character: 13
+            severity: ERROR
+            message: Type `(::String | ::Integer)` does not have method `unknown`
+            code: Ruby::NoMethod
+          - range:
+              start:
+                line: 36
+                character: 6
+              end:
+                line: 36
+                character: 13
+            severity: ERROR
+            message: Type `(::String | ::Integer)` does not have method `unknown`
+            code: Ruby::NoMethod
+      YAML
+    )
+  end
+
   def test_argument_error__unexpected_unexpected_positional_argument
     run_type_check_test(
       signatures: {
