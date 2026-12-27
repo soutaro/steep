@@ -310,6 +310,8 @@ module Steep
           resolved_paths = {} #: Hash[Symbol, Set[Pathname]]
           signature_targets = {} #: Hash[Pathname, Project::Target]
           changes.each do |path, changes|
+            next if same_content?(path, changes)
+
             if target = project.target_for_signature_path(path) || project.target_for_inline_source_path(path)
               signature_targets[path] = target
             end
@@ -360,6 +362,13 @@ module Steep
             source_files[path] = file.update_content(content)
           end
         end
+      end
+
+      def same_content?(path, changes)
+        file = source_files[path]
+        return false if file.nil? || file.content.empty?
+
+        changes == [ContentChange.string(file.content)]
       end
 
       def type_check_file(target:, subtyping:, path:, text:)

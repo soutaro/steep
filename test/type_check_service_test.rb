@@ -784,6 +784,71 @@ RBS
     end
   end
 
+  def test_update__inline__same_content #: void
+    service = Services::TypeCheckService.new(project: project)
+    service.update(changes: reset_changes)
+    inline = project.targets.find { _1.name == :inline } or raise
+
+    content = <<~RUBY
+      class Inline
+        def foo #: String
+          ""
+        end
+      end
+    RUBY
+
+    service.update(changes: { Pathname("lib/inline.rb") => [ContentChange.string(content)] })
+    env = service.signature_services.fetch(:inline).latest_env
+
+    service.update(changes: { Pathname("lib/inline.rb") => [ContentChange.string(content)] })
+    assert_same env, service.signature_services.fetch(:inline).latest_env
+
+    file = service.typecheck_source(path: Pathname("lib/inline.rb"), target: inline) or raise
+    assert_empty file.diagnostics
+
+    service.update(changes: { Pathname("lib/inline.rb") => [ContentChange.string(content.sub("String", "Integer"))] })
+
+    file = service.typecheck_source(path: Pathname("lib/inline.rb"), target: inline) or raise
+    assert_any!(file.diagnostics, size: 1) do |error|
+      assert_instance_of Diagnostic::Ruby::MethodBodyTypeMismatch, error
+    end
+  end
+
+  def test_update__inline__deleted_after_encoding_error #: void
+    service = Services::TypeCheckService.new(project: project)
+    service.update(changes: reset_changes)
+    main = project.targets.find { _1.name == :main } or raise
+    inline = project.targets.find { _1.name == :inline } or raise
+
+    service.update(changes: {
+      Pathname("lib/inline.rb") => [ContentChange.string(<<~RUBY)],
+        # encoding: us-ascii
+        class Inline
+          def foo #: String
+            "あ"
+          end
+        end
+      RUBY
+      Pathname("lib/main.rb") => [ContentChange.string(<<~RUBY)]
+        Inline.new
+      RUBY
+    })
+
+    service.typecheck_source(path: Pathname("lib/inline.rb"), target: inline)
+    assert_equal "", service.source_files.fetch(Pathname("lib/inline.rb")).content
+
+    file = service.typecheck_source(path: Pathname("lib/main.rb"), target: main) or raise
+    assert_empty file.diagnostics
+
+    service.update(changes: { Pathname("lib/inline.rb") => [ContentChange.string("")] })
+
+    file = service.typecheck_source(path: Pathname("lib/main.rb"), target: main) or raise
+    assert_any!(file.diagnostics, size: 1) do |error|
+      assert_instance_of Diagnostic::Ruby::UnknownConstant, error
+      assert_equal :Inline, error.name
+    end
+  end
+
   def test_update__inline__type_error #: void
     service = Services::TypeCheckService.new(project: project)
 
