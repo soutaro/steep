@@ -830,7 +830,7 @@ RBS
         end
       RUBY
       Pathname("lib/main.rb") => [ContentChange.string(<<~RUBY)]
-        Inline.new
+        Inline
       RUBY
     })
 
