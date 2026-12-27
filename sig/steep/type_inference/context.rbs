@@ -46,7 +46,7 @@ module Steep
         # Type of the block of the current method type
         def block_type: () -> Interface::Block?
 
-        # Returns `true` if the method is a setter -- ends with `=`
+        # Returns `true` for setters such as `name=` and `[]=`, excluding comparison operators.
         #
         def attribute_setter?: () -> bool
       end

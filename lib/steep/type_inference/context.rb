@@ -25,7 +25,7 @@ module Steep
         end
 
         def attribute_setter?
-          name.to_s.end_with?('=')
+          name.end_with?('=') && !%i[== != <= >= ===].include?(name)
         end
       end
 
