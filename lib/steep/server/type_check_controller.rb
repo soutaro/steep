@@ -246,6 +246,7 @@ module Steep
             absolute_path = project.absolute_path(path)
             files.add_path(absolute_path)
             content = absolute_path.read
+            content.force_encoding(Encoding::UTF_8) unless content.valid_encoding?
 
             # The environments get the content with the first update
             if kind = signature_kind(absolute_path)
