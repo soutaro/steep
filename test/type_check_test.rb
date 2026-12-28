@@ -4661,6 +4661,38 @@ class TypeCheckTest < Minitest::Test
     )
   end
 
+  def test_empty_hash__alias_of_untyped_hash
+    run_type_check_test(
+      signatures: {
+        "a.rbs" => <<~RBS
+          class EmptyHashAlias
+            type t = Hash[untyped, untyped]
+            type t2 = t
+            type u = untyped
+            type v = top
+
+            def f: (?t, ?t2, ?u, ?v, ?Hash[untyped, untyped]) -> void
+          end
+        RBS
+      },
+      code: {
+        "a.rb" => <<~RUBY
+          class EmptyHashAlias
+            def f(a = {}, b = {}, c = {}, d = {}, e = {})
+            end
+          end
+
+          x = {} #: EmptyHashAlias::t
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    )
+  end
+
   def test_masgn_splat
     run_type_check_test(
       signatures: {

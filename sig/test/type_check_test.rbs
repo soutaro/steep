@@ -271,6 +271,8 @@ class TypeCheckTest < Minitest::Test
 
   def test_empty_collection: () -> untyped
 
+  def test_empty_hash__alias_of_untyped_hash: () -> untyped
+
   def test_masgn_splat: () -> untyped
 
   def test_class_module_mismatch: () -> untyped
