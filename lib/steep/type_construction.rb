@@ -845,7 +845,15 @@ module Steep
                     end
                   end
 
-                  type_env.assign_local_variable(name, var_type, enforced_type)
+                  type_env = type_env.assign_local_variable(name, var_type, enforced_type)
+
+                  # `type = frame[:type]` lets `type == :foo` narrow `frame` like `frame[:type] == :foo` does.
+                  # Only for receivers of local variables, the ones that the narrowing can update.
+                  if rhs.type == :send && rhs.children[0]&.type == :lvar && !enforced_type && type_env.pure_method_calls.key?(rhs)
+                    type_env = type_env.alias_local_variable(name, rhs)
+                  end
+
+                  type_env
                 end
 
                 constr.add_typing(node, type: rhs_type)

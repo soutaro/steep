@@ -8,6 +8,10 @@ module Steep
       attr_reader :constant_env
       attr_reader :pure_method_calls
 
+      # Local variables assigned the value of a pure call, like `type = frame[:type]`.
+      # Narrowing the variable narrows the call too, as long as the call isn't invalidated.
+      attr_reader :local_variable_aliases
+
       def to_s
         array = [] #: Array[String]
 
@@ -39,29 +43,31 @@ module Steep
         "{ #{array.join(", ")} }"
       end
 
-      def initialize(constant_env, local_variable_types: {}, instance_variable_types: {}, global_types: {}, constant_types: {}, pure_method_calls: {})
+      def initialize(constant_env, local_variable_types: {}, instance_variable_types: {}, global_types: {}, constant_types: {}, pure_method_calls: {}, local_variable_aliases: {})
         @constant_env = constant_env
         @local_variable_types = local_variable_types
         @instance_variable_types = instance_variable_types
         @global_types = global_types
         @constant_types = constant_types
         @pure_method_calls = pure_method_calls
+        @local_variable_aliases = local_variable_aliases
 
         @pure_node_descendants = {}
       end
 
-      def update(local_variable_types: self.local_variable_types, instance_variable_types: self.instance_variable_types, global_types: self.global_types, constant_types: self.constant_types, pure_method_calls: self.pure_method_calls)
+      def update(local_variable_types: self.local_variable_types, instance_variable_types: self.instance_variable_types, global_types: self.global_types, constant_types: self.constant_types, pure_method_calls: self.pure_method_calls, local_variable_aliases: self.local_variable_aliases)
         TypeEnv.new(
           constant_env,
           local_variable_types: local_variable_types,
           instance_variable_types: instance_variable_types,
           global_types: global_types,
           constant_types: constant_types,
-          pure_method_calls: pure_method_calls
+          pure_method_calls: pure_method_calls,
+          local_variable_aliases: local_variable_aliases
         )
       end
 
-      def merge(local_variable_types: {}, instance_variable_types: {}, global_types: {}, constant_types: {}, pure_method_calls: {})
+      def merge(local_variable_types: {}, instance_variable_types: {}, global_types: {}, constant_types: {}, pure_method_calls: {}, local_variable_aliases: self.local_variable_aliases)
         local_variable_types = self.local_variable_types.merge(local_variable_types)
         instance_variable_types = self.instance_variable_types.merge(instance_variable_types)
         global_types = self.global_types.merge(global_types)
@@ -74,7 +80,8 @@ module Steep
           instance_variable_types: instance_variable_types,
           global_types:  global_types,
           constant_types: constant_types,
-          pure_method_calls: pure_method_calls
+          pure_method_calls: pure_method_calls,
+          local_variable_aliases: local_variable_aliases
         )
       end
 
@@ -122,7 +129,8 @@ module Steep
 
         merge(
           local_variable_types: local_variable_types,
-          pure_method_calls: invalidation
+          pure_method_calls: invalidation,
+          local_variable_aliases: aliases_without(assignments.keys)
         )
       end
 
@@ -130,8 +138,32 @@ module Steep
         local_variable_name!(name)
         merge(
           local_variable_types: { name => [enforced_type || var_type, enforced_type] },
-          pure_method_calls: pure_node_invalidation(invalidated_pure_nodes(::Parser::AST::Node.new(:lvar, [name])))
+          pure_method_calls: pure_node_invalidation(invalidated_pure_nodes(::Parser::AST::Node.new(:lvar, [name]))),
+          local_variable_aliases: aliases_without([name])
         )
+      end
+
+      # Records that the local variable has the value of the pure call `node`
+      def alias_local_variable(name, node)
+        merge(local_variable_aliases: local_variable_aliases.merge(name => node))
+      end
+
+      # Drops the aliases of the assigned variables, and the aliases of the calls that read them:
+      # the call has another value after `frame = other` in `type = frame[:type]`
+      def aliases_without(names)
+        return local_variable_aliases if local_variable_aliases.empty?
+
+        lvars = names.map { ::Parser::AST::Node.new(:lvar, [_1]) }
+        local_variable_aliases.reject do |name, node|
+          names.include?(name) || each_descendant_node(node).any? { lvars.include?(_1) }
+        end
+      end
+
+      # The pure call the local variable has the value of, if the call is still valid
+      def local_variable_alias(name)
+        if (node = local_variable_aliases[name]) && pure_method_calls.key?(node)
+          node
+        end
       end
 
       def refine_types(local_variable_types: {}, pure_call_types: {})
@@ -271,7 +303,9 @@ module Steep
           hash[node] = [call, refined_type]
         end
 
-        assign_local_variables(assignments).merge(pure_method_calls: pure_call_updates)
+        common_aliases = envs.map(&:local_variable_aliases).inject {|a1, a2| a1.select {|name, node| a2[name].equal?(node) } } || {}
+
+        assign_local_variables(assignments).merge(pure_method_calls: pure_call_updates, local_variable_aliases: common_aliases)
       end
 
       def add_pure_call(node, call, type)
