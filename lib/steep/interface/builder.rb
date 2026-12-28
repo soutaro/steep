@@ -528,20 +528,21 @@ module Steep
                     overload = Shape::MethodOverload.new(overload1.method_type, overload1.method_defs + overload2.method_defs)
                     method_overloads[overload] = true
                   else
+                    # Skip the pairs whose required arguments are distinct literals, like `(:a) -> A` and `(:b) -> B`:
+                    # their union can never be called, and unioning generic overloads runs subtyping checks.
+                    if uncallable_overload && disjoint_literal_arguments?(overload1.method_type, overload2.method_type)
+                      next
+                    end
+
                     if type = MethodType.union(overload1.method_type, overload2.method_type, subtyping)
                       if requires_bot_argument?(type)
                         uncallable_overload ||= Shape::MethodOverload.new(type, overload1.method_defs + overload2.method_defs)
                         next
                       end
 
-                      if type.type_params.empty?
-                        signature = [
-                          type.type.params&.map_type {|ty| ty.is_a?(AST::Types::Intersection) ? AST::Types::Intersection.new(types: ty.types.sort_by(&:to_s)) : ty },
-                          type.block
-                        ]
-                        next if seen_signatures.key?(signature)
-                        seen_signatures[signature] = true
-                      end
+                      signature = overload_signature(type)
+                      next if seen_signatures.key?(signature)
+                      seen_signatures[signature] = true
 
                       overload = Shape::MethodOverload.new(type, overload1.method_defs + overload2.method_defs)
                       method_overloads[overload] = true
@@ -563,6 +564,81 @@ module Steep
         shape
       end
 
+      # The parameters and the block of a method type, with the type parameters renamed to the same names,
+      # so that overloads accepting the same arguments have the same signature
+      def overload_signature(method_type)
+        unless method_type.type_params.empty?
+          names = method_type.type_params.map.with_index {|_, index| :"__T#{index}" }
+          params, subst = TypeParam.rename(method_type.type_params, method_type.type_params.map(&:name), names)
+          method_type = method_type.instantiate(subst)
+        end
+
+        [
+          params&.map {|param| [param.name, param.upper_bound] },
+          method_type.type.params&.map_type {|ty| normalize_for_signature(ty) },
+          method_type.block
+        ]
+      end
+
+      def normalize_for_signature(type)
+        if (set = literal_set(type)) && !set.empty?
+          literals = set.sort_by(&:to_s)
+          return literals.size == 1 ? literals.fetch(0) : AST::Types::Union.new(types: literals)
+        end
+
+        if type.is_a?(AST::Types::Intersection)
+          members = type.types.flat_map { _1.is_a?(AST::Types::Intersection) ? _1.types : [_1] }.uniq
+          # Drop the members that another member is obviously a subtype of: `:a & Symbol` is `:a`, `Integer & (Integer | String)` is `Integer`
+          members = members.reject do |super_type|
+            members.any? {|sub_type| sub_type != super_type && obviously_subtype?(sub_type, super_type) }
+          end
+          return members.size == 1 ? members.fetch(0) : AST::Types::Intersection.new(types: members.sort_by(&:to_s))
+        end
+
+        type
+      end
+
+      # A syntactic, conservative approximation of `sub_type <: super_type`, cheap enough to deduplicate overloads with
+      def obviously_subtype?(sub_type, super_type)
+        case super_type
+        when AST::Types::Union
+          super_type.types.any? {|ty| ty == sub_type || obviously_subtype?(sub_type, ty) }
+        when AST::Types::Name::Instance
+          sub_type.is_a?(AST::Types::Literal) && super_type.args.empty? && sub_type.back_type == super_type
+        else
+          false
+        end
+      end
+
+      # The literals a type is made of, when it is a finite set of literals: `:a`, `:a | :b`, `(:a | :b) & :b`, `(:a | :b) & Symbol`
+      # Returns `nil` when the type can have a value other than the literals.
+      def literal_set(type)
+        case type
+        when AST::Types::Literal
+          Set[type]
+        when AST::Types::Union
+          sets = type.types.map { literal_set(_1) }
+          sets.inject(:|) if sets.all?
+        when AST::Types::Intersection
+          sets = type.types.filter_map { literal_set(_1) }
+          sets.inject(:&) unless sets.empty?
+        end
+      end
+
+      # Whether the two method types require disjoint sets of literals at the same position, like `(:a) -> A` and `(:b | :c) -> B`,
+      # so that their union requires `bot` there and can never be called
+      def disjoint_literal_arguments?(method_type1, method_type2)
+        params1 = method_type1.type.params or return false
+        params2 = method_type2.type.params or return false
+
+        params1.required.zip(params2.required).any? do |type1, type2|
+          next false unless type1 && type2
+          set1 = literal_set(type1) or next false
+          set2 = literal_set(type2) or next false
+          !set1.intersect?(set2)
+        end
+      end
+
       def requires_bot_argument?(method_type)
         params = method_type.type.params or return false
         params.positional_params&.each do |param|
@@ -570,8 +646,8 @@ module Steep
 
           type = param.type
           return true if type.is_a?(AST::Types::Bot)
-          # Two different literals have nothing in common, e.g. `:a & :b`
-          return true if type.is_a?(AST::Types::Intersection) && type.types.count {|ty| ty.is_a?(AST::Types::Literal) } > 1
+          # Literals that have nothing in common, e.g. `:a & :b` or `:a & (:b | :c)`
+          return true if literal_set(type)&.empty?
         end
         false
       end
