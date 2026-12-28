@@ -312,6 +312,8 @@ module Steep
           resolved_paths = {} #: Hash[Symbol, Set[Pathname]]
           signature_targets = {} #: Hash[Pathname, Project::Target]
           changes.each do |path, changes|
+            next if same_content?(path, changes)
+
             if target = project.target_for_signature_path(path) || project.target_for_inline_source_path(path)
               signature_targets[path] = target
             end
@@ -319,9 +321,12 @@ module Steep
 
           project.targets.each do |target|
             Steep.logger.tagged "#{target.name}" do
-              # Load signatures from all project targets but `#unreferenced` ones
+              library_paths = signature_services.fetch(target.name).env_rbs_paths
+
+              # Load signatures from all project targets but `#unreferenced` ones, and the ones the target loads as libraries
               target_changes = changes.select do |path, _|
                 signature_target = signature_targets.fetch(path, nil) or next
+                next if library_paths.include?(project.absolute_path(path))
                 signature_target == target || !signature_target.unreferenced
               end
 
@@ -362,6 +367,13 @@ module Steep
             source_files[path] = file.update_content(content)
           end
         end
+      end
+
+      def same_content?(path, changes)
+        file = source_files[path]
+        return false if file.nil? || file.content.empty?
+
+        changes == [ContentChange.string(file.content)]
       end
 
       def type_check_file(target:, subtyping:, path:, text:)

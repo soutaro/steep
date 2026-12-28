@@ -3,9 +3,14 @@ require_relative "test_helper"
 class TypeCheckServiceTest < Minitest::Test
   include Steep
   include TestHelper
+  include ShellHelper
 
   ContentChange = Services::ContentChange
   TypeCheckService = Services::TypeCheckService
+
+  def dirs
+    @dirs ||= []
+  end
 
   def project
     @project ||= Project.new(steepfile_path: Pathname.pwd + "Steepfile").tap do |project|
@@ -151,6 +156,48 @@ class TypeCheckServiceTest < Minitest::Test
     assert_equal({ test: Set[Pathname("sig/core.rbs")] }, paths)
     assert_same test, service.signature_services.fetch(:test)
     assert_equal ["() -> ::B"], method_types(test, "::M::A", :foo)
+  end
+
+  def test_update__signature_loaded_as_library
+    in_tmpdir do
+      (current_dir + "gems/a/0").mkpath
+      (current_dir + "gems/a/0/a.rbs").write("type a = Integer\n")
+
+      [[:a, :b], [:b, :a]].each do |names|
+        project = Project.new(steepfile_path: current_dir + "Steepfile")
+        Project::DSL.eval(project) do
+          names.each do |name|
+            target name do
+              case name
+              when :a
+                signature "gems/a/0"
+              when :b
+                repo_path "gems"
+                library "a"
+                signature "sig"
+              end
+            end
+          end
+        end
+
+        service = Services::TypeCheckService.new(project: project)
+        service.update(changes: {
+          Pathname("gems/a/0/a.rbs") => [ContentChange.string("type a = Integer\n")],
+          Pathname("sig/b.rbs") => [ContentChange.string("type b = a\n")]
+        })
+
+        a = service.signature_services.fetch(:a)
+        b = service.signature_services.fetch(:b)
+
+        # `b` has the file as a library, and doesn't load it again as a signature of `a`
+        assert_equal [Pathname("gems/a/0/a.rbs"), Pathname("sig/b.rbs")], a.files.keys.sort
+        assert_equal [Pathname("sig/b.rbs")], b.files.keys
+        refute_nil a.current_subtyping
+        refute_nil b.current_subtyping
+        assert_operator a.latest_env.type_alias_decls, :key?, RBS::TypeName.parse("::a")
+        assert_operator b.latest_env.type_alias_decls, :key?, RBS::TypeName.parse("::a")
+      end
+    end
   end
 
   def test_update_file__signature
@@ -783,6 +830,71 @@ RBS
     service.validate_signature(path: Pathname("lib/inline.rb"), target: project.targets.find { _1.name == :inline }).tap do |diagnostics|
       assert_instance_of Array, diagnostics
       assert_empty diagnostics
+    end
+  end
+
+  def test_update__inline__same_content #: void
+    service = Services::TypeCheckService.new(project: project)
+    service.update(changes: reset_changes)
+    inline = project.targets.find { _1.name == :inline } or raise
+
+    content = <<~RUBY
+      class Inline
+        def foo #: String
+          ""
+        end
+      end
+    RUBY
+
+    service.update(changes: { Pathname("lib/inline.rb") => [ContentChange.string(content)] })
+    env = service.signature_services.fetch(:inline).latest_env
+
+    service.update(changes: { Pathname("lib/inline.rb") => [ContentChange.string(content)] })
+    assert_same env, service.signature_services.fetch(:inline).latest_env
+
+    file = service.typecheck_source(path: Pathname("lib/inline.rb"), target: inline) or raise
+    assert_empty file.diagnostics
+
+    service.update(changes: { Pathname("lib/inline.rb") => [ContentChange.string(content.sub("String", "Integer"))] })
+
+    file = service.typecheck_source(path: Pathname("lib/inline.rb"), target: inline) or raise
+    assert_any!(file.diagnostics, size: 1) do |error|
+      assert_instance_of Diagnostic::Ruby::MethodBodyTypeMismatch, error
+    end
+  end
+
+  def test_update__inline__deleted_after_encoding_error #: void
+    service = Services::TypeCheckService.new(project: project)
+    service.update(changes: reset_changes)
+    main = project.targets.find { _1.name == :main } or raise
+    inline = project.targets.find { _1.name == :inline } or raise
+
+    service.update(changes: {
+      Pathname("lib/inline.rb") => [ContentChange.string(<<~RUBY)],
+        # encoding: us-ascii
+        class Inline
+          def foo #: String
+            "あ"
+          end
+        end
+      RUBY
+      Pathname("lib/main.rb") => [ContentChange.string(<<~RUBY)]
+        Inline.new
+      RUBY
+    })
+
+    service.typecheck_source(path: Pathname("lib/inline.rb"), target: inline)
+    assert_equal "", service.source_files.fetch(Pathname("lib/inline.rb")).content
+
+    file = service.typecheck_source(path: Pathname("lib/main.rb"), target: main) or raise
+    assert_empty file.diagnostics
+
+    service.update(changes: { Pathname("lib/inline.rb") => [ContentChange.string("")] })
+
+    file = service.typecheck_source(path: Pathname("lib/main.rb"), target: main) or raise
+    assert_any!(file.diagnostics, size: 1) do |error|
+      assert_instance_of Diagnostic::Ruby::UnknownConstant, error
+      assert_equal :Inline, error.name
     end
   end
 
