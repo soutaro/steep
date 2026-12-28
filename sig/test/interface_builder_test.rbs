@@ -27,6 +27,8 @@ class InterfaceBuilderTest < Minitest::Test
 
   def test_shape__intersection: () -> untyped
 
+  def test_shape__intersection__same_params: () -> untyped
+
   def test_shape__proc: () -> untyped
 
   def test_shape__tuple: () -> untyped
