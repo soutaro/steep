@@ -97,4 +97,21 @@ jobs:
         bin/setup
         bundle exec rake rbs:generate
         git diff --exit-code HEAD -- sig/test
-
+  # The branch rulesets require only this job, so that the matrix can change without updating them.
+  # Add new jobs to `needs` to make them required.
+  required_checks:
+    needs:
+    - test
+    - type_check
+    - diagnostics
+    - test_rbs_check
+    # Without this, a failure in `needs` skips the job, and GitHub counts a skipped job as passing.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check the results of the required jobs
+      env:
+        NEEDS: ${{ toJSON(needs) }}
+      run: |
+        echo "$NEEDS"
+        jq --exit-status 'all(.[]; .result == "success")' <<< "$NEEDS"
