@@ -1282,6 +1282,43 @@ end
     end
   end
 
+  def test_check_unexpected_error_on_file
+    # Regression test for #2356: an error raised before the type checking of a file starts
+    # must be reported on the file, or `steep check` succeeds without checking it.
+    in_tmpdir do
+      (current_dir + "Steepfile").write(<<-EOF)
+target :app do
+  group :default do
+    check "checked.rb"
+  end
+
+  group :not_checked do
+    check "not_checked.rb", inline: true
+  end
+
+  configure_code_diagnostics(Steep::Diagnostic::Ruby.all_error)
+end
+      EOF
+
+      (current_dir + "checked.rb").write(<<~RUBY)
+        1 + "2"
+      RUBY
+
+      # `A` is not declared anywhere, and it makes the constant resolver raise an error.
+      (current_dir + "not_checked.rb").write(<<~RUBY)
+        class A::B
+        end
+      RUBY
+
+      stdout, status = sh(*steep, "check", "--group=app.default", "--validate=library")
+
+      refute_predicate status, :success?, stdout
+      assert_match(/^checked\.rb:1:0: \[error\] UnexpectedError: /, stdout)
+      assert_match(/Ruby::UnexpectedError/, stdout)
+      assert_match(/Detected 1 problem from 1 file/, stdout)
+    end
+  end
+
   def test_check_library_rbs_error
     in_tmpdir do
       (current_dir + "Steepfile").write(<<-EOF)

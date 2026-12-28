@@ -391,7 +391,11 @@ module Steep
         SourceFile.no_data(path: path, content: "")
       rescue RuntimeError => exn
         Steep.log_error(exn)
-        SourceFile.no_data(path: path, content: text)
+        # The file is not type checked. Report it on the file, or `steep check` succeeds without checking it. (#2356)
+        buffer = RBS::Buffer.new(name: path, content: text)
+        location = RBS::Location.new(buffer: buffer, start_pos: 0, end_pos: text.size)
+        error = Diagnostic::Ruby::UnexpectedError.new(node: nil, error: exn, location: location)
+        SourceFile.with_diagnostics(path: path, content: text, diagnostics: [error])
       end
 
       def self.type_check(source:, subtyping:, constant_resolver:, cursor:)

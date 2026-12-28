@@ -778,8 +778,8 @@ module Steep
       class UnexpectedError < Base
         attr_reader :error
 
-        def initialize(node:, error:)
-          super(node: node)
+        def initialize(node:, error:, location: node&.location&.expression)
+          super(node: node, location: location)
           @error = error
         end
 
