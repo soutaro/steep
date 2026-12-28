@@ -5,9 +5,13 @@ class TypeCheckServiceTest < Minitest::Test
 
   include TestHelper
 
+  include ShellHelper
+
   ContentChange: untyped
 
   TypeCheckService: untyped
+
+  def dirs: () -> untyped
 
   def project: () -> untyped
 
@@ -18,6 +22,8 @@ class TypeCheckServiceTest < Minitest::Test
   def test_initialize__derived_libraries: () -> untyped
 
   def test_update__derived_files: () -> untyped
+
+  def test_update__signature_loaded_as_library: () -> untyped
 
   def test_update_file__signature: () -> untyped
 
