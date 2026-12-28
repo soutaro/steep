@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 2.2.1 (2026-12-28)
+
+### Commandline tool
+
+* Load signature files of a target that another target loads as a library ([#2409](https://github.com/soutaro/steep/pull/2409))
+* Read project files in the same encoding as 2.1 ([#2412](https://github.com/soutaro/steep/pull/2412))
+* Skip the changes that leave the content of a Ruby file as it is ([#2395](https://github.com/soutaro/steep/pull/2395))
+
 ## 2.2.0 (2026-12-11)
 
 Steep 2.2 keeps the type check results and the RBS environments in the master process of the language server, which answers the interaction requests and reports the progress of loading the type definitions. The type checker supports singleton self types of modules, and builds the method entries of definitions on demand with RBS 4.3, which saves memory and time with large signatures.
