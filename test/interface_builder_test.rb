@@ -539,6 +539,27 @@ end
     end
   end
 
+  def test_shape__union_of_records
+    members = (1..8).map {|i| "{ stream: Integer, flags: Integer, type: :t#{i}, p#{i}: Integer, ?o#{i}: String }" }
+
+    with_factory({ "a.rbs" => <<~RBS }) do
+        type frame = #{members.join(" | ")}
+      RBS
+
+      builder = Interface::Builder.new(factory, implicitly_returns_nil: true)
+
+      builder.shape(parse_type("::frame"), config).tap do |shape|
+        assert_equal parse_method_type("(:stream) -> ::Integer"), shape.methods[:[]].method_types[0]
+        assert_equal parse_method_type("(:stream) -> ::Integer"), shape.methods[:fetch].method_types[0]
+        assert_equal parse_method_type("(:stream, ::Integer) -> ::Integer"), shape.methods[:[]=].method_types[0]
+
+        # The overloads that accept the same arguments are kept once, instead of once for each combination of members
+        assert_operator shape.methods[:fetch].method_types.size, :<, 100
+        assert_operator shape.methods[:[]=].method_types.size, :<, 100
+      end
+    end
+  end
+
   def test_shape__inline__class_singleton
     with_factory({}, { "a.rb" => <<-RUBY }) do
 class Foo

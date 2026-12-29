@@ -39,5 +39,7 @@ class InterfaceBuilderTest < Minitest::Test
 
   def test_shape__big_literal_union: () -> untyped
 
+  def test_shape__union_of_records: () -> untyped
+
   def test_shape__inline__class_singleton: () -> untyped
 end

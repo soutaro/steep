@@ -133,6 +133,16 @@ module Steep
 
       def union_shape: (AST::Types::t, Array[Shape]) -> Shape?
 
+      def overload_signature: (MethodType) -> untyped
+
+      def normalize_for_signature: (AST::Types::t) -> AST::Types::t
+
+      def obviously_subtype?: (AST::Types::t sub_type, AST::Types::t super_type) -> bool
+
+      def literal_set: (AST::Types::t) -> Set[AST::Types::Literal]?
+
+      def disjoint_literal_arguments?: (MethodType, MethodType) -> bool
+
       def requires_bot_argument?: (MethodType) -> bool
 
       def intersection_shape: (AST::Types::t, Array[Shape]) -> Shape?
