@@ -276,10 +276,16 @@ module Steep
           if TypeConstruction::SPECIAL_LVAR_NAMES.include?(name)
             [env, env]
           else
-            [
-              env.refine_types(local_variable_types: { name => truthy_type }),
-              env.refine_types(local_variable_types: { name => falsy_type })
-            ]
+            truthy_env = env.refine_types(local_variable_types: { name => truthy_type })
+            falsy_env = env.refine_types(local_variable_types: { name => falsy_type })
+
+            if call_node = env.local_variable_alias(name)
+              # Narrows the receiver of the call too, like `frame` of `type = frame[:type]`
+              truthy_env, _ = refine_node_type(env: truthy_env, node: call_node, truthy_type: truthy_type, falsy_type: falsy_type)
+              _, falsy_env = refine_node_type(env: falsy_env, node: call_node, truthy_type: truthy_type, falsy_type: falsy_type)
+            end
+
+            [truthy_env, falsy_env]
           end
 
         when :lvasgn

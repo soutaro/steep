@@ -31,6 +31,10 @@ module Steep
 
       attr_reader pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
 
+      # Local variables assigned the value of a pure call, like `type = frame[:type]`.
+      # Narrowing the variable narrows the call too, as long as the call isn't invalidated.
+      attr_reader local_variable_aliases: Hash[Symbol, Parser::AST::Node]
+
       attr_reader instance_variable_types: Hash[Symbol, AST::Types::t]
 
       attr_reader global_types: Hash[Symbol, AST::Types::t]
@@ -47,7 +51,8 @@ module Steep
           ?instance_variable_types: Hash[Symbol, AST::Types::t],
           ?global_types: Hash[Symbol, AST::Types::t],
           ?constant_types: Hash[RBS::TypeName, AST::Types::t],
-          ?pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+          ?pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]],
+          ?local_variable_aliases: Hash[Symbol, Parser::AST::Node]
         ) -> void
 
       def update: (
@@ -55,7 +60,8 @@ module Steep
           ?instance_variable_types: Hash[Symbol, AST::Types::t],
           ?global_types: Hash[Symbol, AST::Types::t],
           ?constant_types: Hash[RBS::TypeName, AST::Types::t],
-          ?pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+          ?pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]],
+          ?local_variable_aliases: Hash[Symbol, Parser::AST::Node]
         ) -> TypeEnv
 
       def merge: (
@@ -63,7 +69,8 @@ module Steep
           ?instance_variable_types: Hash[Symbol, AST::Types::t],
           ?global_types: Hash[Symbol, AST::Types::t],
           ?constant_types: Hash[RBS::TypeName, AST::Types::t],
-          ?pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]]
+          ?pure_method_calls: Hash[Parser::AST::Node, [MethodCall::Typed, AST::Types::t?]],
+          ?local_variable_aliases: Hash[Symbol, Parser::AST::Node]
         ) -> TypeEnv
 
       # Returns type of `name`.
@@ -81,6 +88,15 @@ module Steep
       # Invalidates related nodes.
       #
       def assign_local_variable: (Symbol name, AST::Types::t type, AST::Types::t? enforced_type) -> TypeEnv
+
+      # Records that the local variable has the value of the pure call `node`
+      def alias_local_variable: (Symbol name, Parser::AST::Node node) -> TypeEnv
+
+      # Drops the aliases of the assigned variables, and the aliases of the calls that read them
+      def aliases_without: (Array[Symbol] names) -> Hash[Symbol, Parser::AST::Node]
+
+      # The pure call the local variable has the value of, if the call is still valid
+      def local_variable_alias: (Symbol name) -> Parser::AST::Node?
 
       # Refines types of local variables and pure calls.
       #

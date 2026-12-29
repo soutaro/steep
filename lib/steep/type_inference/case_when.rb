@@ -135,6 +135,11 @@ module Steep
         @var_name = "__case_when:#{SecureRandom.alphanumeric(5)}__".to_sym
         @value_node, @assignment_node = rewrite_condition_node(var_name, condition_node)
 
+        # `case type` with `type = frame[:type]` narrows `frame`, like `case frame[:type]` does
+        if condition_node.type == :lvar
+          @value_node ||= constr.context.type_env.local_variable_alias(condition_node.children[0])
+        end
+
         @initial_constr = constr.update_type_env do |env|
           env.merge(local_variable_types: { var_name => [type, nil] })
         end

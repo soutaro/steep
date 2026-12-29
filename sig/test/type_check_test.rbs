@@ -108,6 +108,14 @@ class TypeCheckTest < Minitest::Test
 
   def test_if__narrow_record_union__nilable_literal_discriminant: () -> untyped
 
+  def test_if__narrow_record_union__through_local_variable: () -> untyped
+
+  def test_if__narrow_record_union__through_reassigned_local_variable: () -> untyped
+
+  def test_if__narrow_record_union__through_local_variable_of_reassigned_receiver: () -> untyped
+
+  def test_if__narrow_record_union__through_local_variable_of_non_variable_receiver: () -> untyped
+
   def test_if__narrow_tuple_union__first: () -> untyped
 
   def test_case_when__narrow_tuple_union__index_and_last: () -> untyped

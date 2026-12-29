@@ -1621,6 +1621,132 @@ class TypeCheckTest < Minitest::Test
     )
   end
 
+  def test_if__narrow_record_union__through_local_variable
+    run_type_check_test(
+      signatures: { "a.rbs" => RECORD_UNION_RBS },
+      code: {
+        "a.rb" => <<~RUBY
+          event = (_ = nil) #: event
+          type = event[:type]
+
+          if type == "CLICK"
+            event
+          else
+            event
+          end
+
+          case type
+          when "CLICK"
+            event
+          when "KEYUP"
+            event
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    ) do |typings|
+      typing = typings["a.rb"] or raise
+
+      node, * = typing.source.find_nodes(line: 5, column: 2)
+      assert_equal "::click_event", typing.type_of(node: node).to_s
+
+      node, * = typing.source.find_nodes(line: 7, column: 2)
+      assert_equal "::keyup_event", typing.type_of(node: node).to_s
+
+      node, * = typing.source.find_nodes(line: 12, column: 2)
+      assert_equal "::click_event", typing.type_of(node: node).to_s
+
+      node, * = typing.source.find_nodes(line: 14, column: 2)
+      assert_equal "::keyup_event", typing.type_of(node: node).to_s
+    end
+  end
+
+  def test_if__narrow_record_union__through_reassigned_local_variable
+    run_type_check_test(
+      signatures: { "a.rbs" => RECORD_UNION_RBS },
+      code: {
+        "a.rb" => <<~RUBY
+          event = (_ = nil) #: event
+          other = (_ = nil) #: event
+
+          type = event[:type]
+          type = other[:type]
+          if type == "CLICK"
+            event
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    ) do |typings|
+      typing = typings["a.rb"] or raise
+
+      # `type` has the value of `other[:type]`
+      node, * = typing.source.find_nodes(line: 7, column: 2)
+      assert_equal "::event", typing.type_of(node: node).to_s
+    end
+  end
+
+  def test_if__narrow_record_union__through_local_variable_of_reassigned_receiver
+    run_type_check_test(
+      signatures: { "a.rbs" => RECORD_UNION_RBS },
+      code: {
+        "a.rb" => <<~RUBY
+          event = (_ = nil) #: event
+          other = (_ = nil) #: event
+
+          type = event[:type]
+          event = other
+          if type == "CLICK"
+            event
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    ) do |typings|
+      typing = typings["a.rb"] or raise
+
+      # `event` has another value than the one `type` was read from
+      node, * = typing.source.find_nodes(line: 7, column: 2)
+      assert_equal "::event", typing.type_of(node: node).to_s
+    end
+  end
+
+  def test_if__narrow_record_union__through_local_variable_of_non_variable_receiver
+    run_type_check_test(
+      signatures: { "a.rbs" => RECORD_UNION_RBS + "\nclass Object\n  def event: () -> event\nend\n" },
+      code: {
+        "a.rb" => <<~RUBY
+          type = event[:type]
+          if type == "CLICK"
+            type
+          end
+        RUBY
+      },
+      expectations: <<~YAML
+        ---
+        - file: a.rb
+          diagnostics: []
+      YAML
+    ) do |typings|
+      typing = typings["a.rb"] or raise
+
+      node, * = typing.source.find_nodes(line: 3, column: 2)
+      assert_equal "\"CLICK\"", typing.type_of(node: node).to_s
+    end
+  end
+
   def test_if__narrow_tuple_union__first
     run_type_check_test(
       signatures: {
