@@ -1488,11 +1488,12 @@ module Steep
           # Conversion from kwargs to hash happens, and this when-clause is to support it.
           type_hash(node, hint: hint).tap do |pair|
             if pair.type == AST::Builtin::Hash.instance_type(fill_untyped: true)
-              case hint
+              expanded_hint = hint && deep_expand_alias(hint)
+              case expanded_hint
               when AST::Types::Any, AST::Types::Top, AST::Types::Void
                 # ok
               else
-                unless hint == pair.type
+                unless expanded_hint == pair.type
                   pair.constr.typing.add_error Diagnostic::Ruby::UnannotatedEmptyCollection.new(node: node)
                 end
               end
