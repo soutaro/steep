@@ -8,7 +8,7 @@ Install via RubyGems.
 
 ### Requirements
 
-Steep requires Ruby 2.6 or later.
+Steep requires Ruby 3.3 or later.
 
 ## Usage
 
