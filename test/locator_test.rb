@@ -26,17 +26,17 @@ end
       # Test finding at the beginning of 'puts'
       locator.find(3, 4).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :send, result.node.type
+        assert_equal :call_node, result.node.type
         assert_equal 'puts "hello"', result.node.location.expression.source
-        assert_equal [:def, :class], result.parents.map(&:type)
+        assert_equal [:statements_node, :def_node, :statements_node, :class_node, :statements_node, :program_node], result.parents.map(&:type)
       end
 
       # Test finding in the middle of 'puts'
       locator.find(3, 9).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :str, result.node.type
+        assert_equal :string_node, result.node.type
         assert_equal '"hello"', result.node.location.expression.source
-        assert_equal [:send, :def, :class], result.parents.map(&:type)
+        assert_equal [:arguments_node, :call_node, :statements_node, :def_node, :statements_node, :class_node, :statements_node, :program_node], result.parents.map(&:type)
       end
     end
   end
@@ -57,16 +57,16 @@ end
 
       locator.find(2, 10).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :arg, result.node.type
+        assert_equal :required_parameter_node, result.node.type
         assert_equal 'x', result.node.location.expression.source
-        assert_equal [:args, :def, :class], result.parents.map(&:type)
+        assert_equal [:parameters_node, :def_node, :statements_node, :class_node, :statements_node, :program_node], result.parents.map(&:type)
       end
 
       locator.find(2, 17).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :int, result.node.type
+        assert_equal :integer_node, result.node.type
         assert_equal '123', result.node.location.expression.source
-        assert_equal [:optarg, :args, :def, :class], result.parents.map(&:type)
+        assert_equal [:optional_parameter_node, :parameters_node, :def_node, :statements_node, :class_node, :statements_node, :program_node], result.parents.map(&:type)
       end
     end
   end
@@ -82,9 +82,9 @@ x = "#{123}"
 
       locator.find(1, 8).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :int, result.node.type
+        assert_equal :integer_node, result.node.type
         assert_equal '123', result.node.location.expression.source
-        assert_equal [:begin, :dstr, :lvasgn], result.parents.map(&:type)
+        assert_equal [:statements_node, :embedded_statements_node, :interpolated_string_node, :local_variable_write_node, :statements_node, :program_node], result.parents.map(&:type)
       end
     end
   end
@@ -100,23 +100,23 @@ x = "#{123}"
 
       locator.find(1, 1).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :int, result.node.type
+        assert_equal :integer_node, result.node.type
         assert_equal '1', result.node.location.expression.source
-        assert_equal [:array, :send, :block], result.parents.map(&:type)
+        assert_equal [:array_node, :call_node, :statements_node, :program_node], result.parents.map(&:type)
       end
 
       locator.find(1, 14).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :block, result.node.type
-        assert_equal '[1, 2, 3].map {|x| x + 1 }', result.node.location.expression.source
-        assert_equal [], result.parents.map(&:type)
+        assert_equal :block_node, result.node.type
+        assert_equal '{|x| x + 1 }', result.node.location.expression.source
+        assert_equal [:call_node, :statements_node, :program_node], result.parents.map(&:type)
       end
 
       locator.find(1, 22).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :send, result.node.type
+        assert_equal :call_node, result.node.type
         assert_equal 'x + 1', result.node.location.expression.source
-        assert_equal [:block], result.parents.map(&:type)
+        assert_equal [:statements_node, :block_node, :call_node, :statements_node, :program_node], result.parents.map(&:type)
       end
     end
   end
@@ -136,30 +136,30 @@ TEXT2
 
       locator.find(1, 8).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :array, result.node.type
+        assert_equal :array_node, result.node.type
         assert_equal '[<<TEXT, <<TEXT2]', result.node.location.expression.source
-        assert_equal [], result.parents.map(&:type)
+        assert_equal [:statements_node, :program_node], result.parents.map(&:type)
       end
 
       locator.find(1, 3).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :str, result.node.type
+        assert_equal :string_node, result.node.type
         assert_equal '<<TEXT', result.node.location.expression.source
-        assert_equal [:array], result.parents.map(&:type)
+        assert_equal [:array_node, :statements_node, :program_node], result.parents.map(&:type)
       end
 
       locator.find(2, 3).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :str, result.node.type
+        assert_equal :string_node, result.node.type
         assert_equal '<<TEXT', result.node.location.expression.source
-        assert_equal [:array], result.parents.map(&:type)
+        assert_equal [:array_node, :statements_node, :program_node], result.parents.map(&:type)
       end
 
       locator.find(4, 3).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :int, result.node.type
+        assert_equal :integer_node, result.node.type
         assert_equal '1', result.node.location.expression.source
-        assert_equal [:send, :begin, :dstr, :array], result.parents.map(&:type)
+        assert_equal [:call_node, :statements_node, :embedded_statements_node, :interpolated_string_node, :array_node, :statements_node, :program_node], result.parents.map(&:type)
       end
     end
   end
@@ -176,24 +176,24 @@ path = nil #: Pathname?
 
       locator.find(1, 3).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :lvasgn, result.node.type
+        assert_equal :local_variable_write_node, result.node.type
         assert_equal 'path = nil #: Pathname?', result.node.location.expression.source
-        assert_equal [], result.parents.map(&:type)
+        assert_equal [:statements_node, :program_node], result.parents.map(&:type)
       end
 
       locator.find(1, 11).tap do |result|
         assert_instance_of Locator::TypeAssertionResult, result
 
         assert_equal 'nil #: Pathname?', result.node.node.location.expression.source
-        assert_equal :assertion, result.node.node.type
-        assert_equal [:lvasgn], result.node.parents.map(&:type)
+        assert_equal :type_assertion_node, result.node.node.type
+        assert_equal [:local_variable_write_node, :statements_node, :program_node], result.node.parents.map(&:type)
       end
 
       locator.find(1, 8).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :nil, result.node.type
+        assert_equal :nil_node, result.node.type
         assert_equal 'nil', result.node.location.expression.source
-        assert_equal [:assertion, :lvasgn], result.parents.map(&:type)
+        assert_equal [:type_assertion_node, :local_variable_write_node, :statements_node, :program_node], result.parents.map(&:type)
       end
     end
   end
@@ -211,16 +211,16 @@ path = nil #: Pathname?
 
       locator.find(1, 3).tap do |result|
         assert_instance_of Locator::NodeResult, result
-        assert_equal :send, result.node.type
-        assert_equal '[].yield_self', result.node.location.expression.source
-        assert_equal [:block, :tapp, :begin], result.parents.map(&:type)
+        assert_equal :call_node, result.node.type
+        assert_equal '[].yield_self { nil }', result.node.location.expression.source
+        assert_equal [:type_application_node, :statements_node, :program_node], result.parents.map(&:type)
       end
 
       locator.find(1, 27).tap do |result|
         assert_instance_of Locator::TypeApplicationResult, result
         assert_equal '[].yield_self { nil } #$ String?', result.node.node.location.expression.source
-        assert_equal :tapp, result.node.node.type
-        assert_equal [:begin], result.node.parents.map(&:type)
+        assert_equal :type_application_node, result.node.node.type
+        assert_equal [:statements_node, :program_node], result.node.parents.map(&:type)
       end
     end
   end
@@ -260,7 +260,7 @@ end
 
       locator.find(2, 5).tap do |result|
         assert_instance_of Locator::CommentResult, result
-        assert_equal "# Returns an integer", result.comment.location.expression.source
+        assert_equal "# Returns an integer", result.comment.location.source
       end
     end
   end
@@ -277,7 +277,7 @@ end
 
       locator.find(1, 5).tap do |result|
         assert_instance_of Locator::CommentResult, result
-        assert_equal "# Returns an integer", result.comment.location.expression.source
+        assert_equal "# Returns an integer", result.comment.location.source
         assert_nil result.node
       end
     end

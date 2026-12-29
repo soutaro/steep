@@ -1,7 +1,3 @@
 class RBS::Location[in RK = untyped, in OK = untyped]
   def as_lsp_range: () -> LanguageServer::Protocol::Interface::Range::json
 end
-
-class Parser::Source::Range
-  def as_lsp_range: () -> LanguageServer::Protocol::Interface::Range::json
-end

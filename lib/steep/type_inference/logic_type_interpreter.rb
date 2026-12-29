@@ -1,6 +1,8 @@
 module Steep
   module TypeInference
     class LogicTypeInterpreter
+      include NodeHelper
+
       class Result < Struct.new(:env, :type, :unreachable, keyword_init: true)
         def update_env
           env = yield()
@@ -35,9 +37,8 @@ module Steep
       end
 
       def guess_type_from_method(node)
-        if node.type == :send
-          method = node.children[1]
-          case method
+        if node.is_a?(AST::Ruby::CallNode)
+          case node.name
           when :is_a?, :kind_of?, :instance_of?
             AST::Types::Logic::ReceiverIsArg.instance
           when :nil?
@@ -88,9 +89,9 @@ module Steep
           type = config.upper_bound(type.name) || type
         end
 
-        case node.type
-        when :lvar
-          name = node.children[0]
+        case node
+        when AST::Ruby::LocalVariableReadNode, AST::Ruby::ItLocalVariableReadNode
+          name = local_variable_name(node) || raise
           truthy_type, falsy_type = factory.partition_union(type)
 
           truthy_result =
@@ -109,119 +110,48 @@ module Steep
 
           return [truthy_result, falsy_result]
 
-        when :lvasgn
-          name, rhs = node.children
-          if TypeConstruction::SPECIAL_LVAR_NAMES.include?(name)
+        when AST::Ruby::LocalVariableWriteNode
+          if TypeConstruction::SPECIAL_LVAR_NAMES.include?(node.name)
             return [
               Result.new(type: type, env: env, unreachable: false),
               Result.new(type: type, env: env, unreachable: false)
             ]
           end
 
-          truthy_result, falsy_result = evaluate_node(env: env, node: rhs)
+          truthy_result, falsy_result = evaluate_node(env: env, node: node.value)
 
           return [
             truthy_result.update_env { evaluate_assignment(node, truthy_result.env, truthy_result.type) },
             falsy_result.update_env { evaluate_assignment(node, falsy_result.env, falsy_result.type) }
           ]
 
-        when :masgn
-          _, rhs = node.children
-          truthy_result, falsy_result = evaluate_node(env: env, node: rhs)
+        when AST::Ruby::MultiWriteNode
+          truthy_result, falsy_result = evaluate_node(env: env, node: node.value)
 
           return [
             truthy_result.update_env { evaluate_assignment(node, truthy_result.env, truthy_result.type) },
             falsy_result.update_env { evaluate_assignment(node, falsy_result.env, falsy_result.type) }
           ]
 
-        when :begin
-          last_node = node.children.last or raise
-          return evaluate_node(env: env, node: last_node)
-
-        when :csend
-          if type.is_a?(AST::Types::Any)
-            type = guess_type_from_method(node) || type
+        when AST::Ruby::ParenthesesNode
+          if body = node.body
+            return evaluate_node(env: env, node: body)
           end
 
-          receiver, _, *arguments = node.children
-          receiver_type = typing.type_of(node: receiver)
-
-          truthy_receiver, falsy_receiver = evaluate_node(env: env, node: receiver)
-          truthy_type, _ = factory.partition_union(type)
-
-          # The truthy result means the receiver is not `nil`, so the method is called as a regular send
-          regular_send = node.updated(:send)
-          truthy_env = truthy_receiver.env
-          if (call, _ = env.pure_method_calls[node]) && !truthy_env[regular_send]
-            truthy_env = truthy_env.add_pure_call(regular_send, call, nil)
+        when AST::Ruby::StatementsNode
+          if last_node = node.body.last
+            return evaluate_node(env: env, node: last_node)
           end
 
-          truthy_result, falsy_result = evaluate_node(
-            env: truthy_env,
-            node: regular_send,
-            type: truthy_type || type
-          )
-          truthy_result.unreachable! if truthy_receiver.unreachable
-
-          falsy_result = Result.new(
-            env: env.join(falsy_receiver.env, falsy_result.env),
-            unreachable: falsy_result.unreachable && falsy_receiver.unreachable,
-            type: falsy_result.type
-          )
-
-          return [truthy_result, falsy_result]
-
-        when :send
-          if type.is_a?(AST::Types::Any)
-            type = guess_type_from_method(node) || type
-          end
-
-          case type
-          when AST::Types::Logic::Base
-            receiver, method, *arguments = node.children
-            if (truthy_result, falsy_result = evaluate_method_call(env: env, type: type, receiver: receiver, method: method, arguments: arguments))
-              return [truthy_result, falsy_result]
-            end
-          else
-            receiver, *_ = node.children
-            receiver_type = typing.type_of(node: receiver) if receiver
-
-            if env[receiver] && receiver_type.is_a?(AST::Types::Union)
-              result = evaluate_union_method_call(node: node, type: type, env: env, receiver: receiver, receiver_type: receiver_type)
-              if result
-                truthy_result = result[0] unless result[0].unreachable
-                falsy_result = result[1] unless result[1].unreachable
-              end
-            end
-
-            truthy_result ||= Result.new(type: type, env: env, unreachable: false)
-            falsy_result ||= Result.new(type: type, env: env, unreachable: false)
-
-            truthy_type, falsy_type = factory.partition_union(type)
-
-            if truthy_type
-              truthy_result = truthy_result.update_type { truthy_type }
+        when AST::Ruby::CallNode
+          unless literal_block(node)
+            if node.safe_navigation?
+              return evaluate_safe_navigation_call(env: env, node: node, type: type)
             else
-              truthy_result = truthy_result.update_type { BOT }.unreachable!
-            end
-
-            if falsy_type
-              falsy_result = falsy_result.update_type { falsy_type }
-            else
-              falsy_result = falsy_result.update_type { BOT }.unreachable!
-            end
-
-            if truthy_result.env[node] && falsy_result.env[node]
-              if truthy_type
-                truthy_result = Result.new(type: truthy_type, env: refine_pure_call(truthy_result.env, node, truthy_type), unreachable: false)
-              end
-
-              if falsy_type
-                falsy_result = Result.new(type: falsy_type, env: refine_pure_call(falsy_result.env, node, falsy_type), unreachable: false)
+              if results = evaluate_call(env: env, node: node, type: type)
+                return results
               end
             end
-
-            return [truthy_result, falsy_result]
           end
         end
 
@@ -232,29 +162,120 @@ module Steep
         ]
       end
 
+      def evaluate_safe_navigation_call(env:, node:, type:)
+        if type.is_a?(AST::Types::Any)
+          type = guess_type_from_method(node) || type
+        end
+
+        receiver = node.receiver or raise
+
+        truthy_receiver, falsy_receiver = evaluate_node(env: env, node: receiver)
+        truthy_type, _ = factory.partition_union(type)
+
+        call_node = AST::Ruby::CallNode.new(
+          receiver: receiver,
+          name: node.name,
+          arguments: node.arguments,
+          block: node.block,
+          flags: node.flags & ~AST::Ruby::CallNodeFlags::SAFE_NAVIGATION,
+          location: node.location
+        )
+
+        # The truthy result means the receiver is not `nil`, so the method is called as a regular call
+        truthy_env = truthy_receiver.env
+        if (call, _ = env.pure_method_calls[node]) && !truthy_env[call_node]
+          truthy_env = truthy_env.add_pure_call(call_node, call, nil)
+        end
+
+        truthy_result, falsy_result = evaluate_node(
+          env: truthy_env,
+          node: call_node,
+          type: truthy_type || type
+        )
+        truthy_result.unreachable! if truthy_receiver.unreachable
+
+        falsy_result = Result.new(
+          env: env.join(falsy_receiver.env, falsy_result.env),
+          unreachable: falsy_result.unreachable && falsy_receiver.unreachable,
+          type: falsy_result.type
+        )
+
+        [truthy_result, falsy_result]
+      end
+
+      def evaluate_call(env:, node:, type:)
+        if type.is_a?(AST::Types::Any)
+          type = guess_type_from_method(node) || type
+        end
+
+        receiver = node.receiver
+
+        case type
+        when AST::Types::Logic::Base
+          evaluate_method_call(env: env, type: type, receiver: receiver, method: node.name, arguments: call_arguments(node))
+        else
+          receiver_type = typing.type_of(node: receiver) if receiver
+
+          if receiver && env[receiver] && receiver_type.is_a?(AST::Types::Union)
+            result = evaluate_union_method_call(node: node, type: type, env: env, receiver: receiver, receiver_type: receiver_type)
+            if result
+              truthy_result = result[0] unless result[0].unreachable
+              falsy_result = result[1] unless result[1].unreachable
+            end
+          end
+
+          truthy_result ||= Result.new(type: type, env: env, unreachable: false)
+          falsy_result ||= Result.new(type: type, env: env, unreachable: false)
+
+          truthy_type, falsy_type = factory.partition_union(type)
+
+          if truthy_type
+            truthy_result = truthy_result.update_type { truthy_type }
+          else
+            truthy_result = truthy_result.update_type { BOT }.unreachable!
+          end
+
+          if falsy_type
+            falsy_result = falsy_result.update_type { falsy_type }
+          else
+            falsy_result = falsy_result.update_type { BOT }.unreachable!
+          end
+
+          if truthy_result.env[node] && falsy_result.env[node]
+            if truthy_type
+              truthy_result = Result.new(type: truthy_type, env: refine_pure_call(truthy_result.env, node, truthy_type), unreachable: false)
+            end
+
+            if falsy_type
+              falsy_result = Result.new(type: falsy_type, env: refine_pure_call(falsy_result.env, node, falsy_type), unreachable: false)
+            end
+          end
+
+          [truthy_result, falsy_result]
+        end
+      end
+
       def evaluate_assignment(assignment_node, env, rhs_type)
-        case assignment_node.type
-        when :lvasgn
-          name, _ = assignment_node.children
+        case assignment_node
+        when AST::Ruby::LocalVariableWriteNode, AST::Ruby::LocalVariableTargetNode
+          name = assignment_node.name
           if TypeConstruction::SPECIAL_LVAR_NAMES.include?(name)
             env
           else
             env.refine_types(local_variable_types: { name => rhs_type })
           end
-        when :masgn
-          lhs, _ = assignment_node.children
-
+        when AST::Ruby::MultiWriteNode
           masgn = MultipleAssignment.new()
-          assignments = masgn.expand(lhs, rhs_type, false)
+          assignments = masgn.expand(assignment_node, rhs_type, false)
           unless assignments
             rhs_type_converted = try_convert(rhs_type, :to_ary)
             rhs_type_converted ||= try_convert(rhs_type, :to_a)
             rhs_type_converted ||= AST::Types::Tuple.new(types: [rhs_type])
-            assignments = masgn.expand(lhs, rhs_type_converted, false)
+            assignments = masgn.expand(assignment_node, rhs_type_converted, false)
           end
 
           unless assignments
-            raise "Multiple assignment rhs doesn't look correct: #{rhs_type.to_s} (#{assignment_node.location.expression&.source_line})"
+            raise "Multiple assignment rhs doesn't look correct: #{rhs_type.to_s} (#{assignment_node.location.expression.source})"
           end
 
           assignments.each do |pair|
@@ -269,9 +290,9 @@ module Steep
       end
 
       def refine_node_type(env:, node:, truthy_type:, falsy_type:)
-        case node.type
-        when :lvar
-          name = node.children[0]
+        case node
+        when AST::Ruby::LocalVariableReadNode, AST::Ruby::ItLocalVariableReadNode
+          name = local_variable_name(node) || raise
 
           if TypeConstruction::SPECIAL_LVAR_NAMES.include?(name)
             [env, env]
@@ -282,8 +303,9 @@ module Steep
             ]
           end
 
-        when :lvasgn
-          name, rhs = node.children
+        when AST::Ruby::LocalVariableWriteNode
+          name = node.name
+          rhs = node.value
 
           truthy_env, falsy_env = refine_node_type(env: env, node: rhs, truthy_type: truthy_type, falsy_type: falsy_type)
 
@@ -296,7 +318,7 @@ module Steep
             ]
           end
 
-        when :send
+        when AST::Ruby::CallNode
           if env[node]
             discriminant = record_discriminant(env, node)
             [
@@ -306,9 +328,18 @@ module Steep
           else
             [env, env]
           end
-        when :begin
-          last_node = node.children.last or raise
-          refine_node_type(env: env, node: last_node, truthy_type: truthy_type, falsy_type: falsy_type)
+        when AST::Ruby::ParenthesesNode
+          if body = node.body
+            refine_node_type(env: env, node: body, truthy_type: truthy_type, falsy_type: falsy_type)
+          else
+            [env, env]
+          end
+        when AST::Ruby::StatementsNode
+          if last_node = node.body.last
+            refine_node_type(env: env, node: last_node, truthy_type: truthy_type, falsy_type: falsy_type)
+          else
+            [env, env]
+          end
         else
           [env, env]
         end
@@ -486,14 +517,15 @@ module Steep
       # Tuples are kept in the truthy branch if they have `n` elements, and in the falsy branch otherwise. Arrays are kept in both.
       #
       def evaluate_tuple_size_equality(env:, receiver:, arg:)
-        return unless receiver.type == :send && arg.type == :int
+        return unless arg.is_a?(AST::Ruby::IntegerNode)
+        return unless receiver.is_a?(AST::Ruby::CallNode) && !receiver.safe_navigation?
+        return unless receiver.name == :size || receiver.name == :length
+        return if receiver.arguments || receiver.block
 
-        var_node, method, *rest = receiver.children
-        return unless (method == :size || method == :length) && rest.empty? && var_node&.type == :lvar
-
-        name = var_node.children[0] #: Symbol
+        var_node = receiver.receiver or return
+        name = local_variable_name(var_node) or return
         return if TypeConstruction::SPECIAL_LVAR_NAMES.include?(name)
-        size = arg.children[0] #: Integer
+        size = arg.value
         members = union_members(env[name]) or return
 
         truthy_types = [] #: Array[AST::Types::t]
@@ -578,22 +610,26 @@ module Steep
 
       # Narrows a union of tuples (and arrays) through one of its elements, like `args.first` or `args[1]`.
       def tuple_discriminant(env, node)
-        receiver, method, *args = node.children
-        return unless receiver&.type == :lvar
+        return unless node.is_a?(AST::Ruby::CallNode)
+        receiver = node.receiver or return
+        name = local_variable_name(receiver) or return
+        return if TypeConstruction::SPECIAL_LVAR_NAMES.include?(name)
+
+        first_arg, *rest = call_arguments(node)
+        return unless rest.empty?
 
         index =
           case
-          when method == :first && args.empty?
+          when node.name == :first && !first_arg
             0
-          when method == :last && args.empty?
+          when node.name == :last && !first_arg
             -1
-          when method == :[] && args.size == 1 && args[0].type == :int
-            args[0].children[0]
+          when node.name == :[] && first_arg.is_a?(AST::Ruby::IntegerNode)
+            first_arg.value
+          else
+            return
           end
-        return unless index.is_a?(Integer)
 
-        name = receiver.children[0] #: Symbol
-        return if TypeConstruction::SPECIAL_LVAR_NAMES.include?(name)
         members = union_members(env[name]) or return
 
         entries = members.map do |member|
@@ -634,12 +670,21 @@ module Steep
       end
 
       def record_discriminant0(env, node)
-        receiver, method, key_node, *rest = node.children
-        return unless method == :[] && rest.empty? && receiver&.type == :lvar
-        return unless key_node && (key_node.type == :sym || key_node.type == :str)
+        return unless node.is_a?(AST::Ruby::CallNode) && node.name == :[]
+        receiver = node.receiver or return
+        name = local_variable_name(receiver) or return
+        key_node, *rest = call_arguments(node)
+        return unless rest.empty?
 
-        name = receiver.children[0] #: Symbol
-        key = key_node.children[0] #: Symbol | String
+        case key_node
+        when AST::Ruby::SymbolNode
+          key = key_node.unescaped.to_sym
+        when AST::Ruby::StringNode
+          key = key_node.unescaped
+        else
+          return
+        end
+
         return if TypeConstruction::SPECIAL_LVAR_NAMES.include?(name)
         members = union_members(env[name]) or return
 
@@ -696,29 +741,6 @@ module Steep
         end
       end
 
-      def decompose_value(node)
-        case node.type
-        when :lvar
-          [node, Set[node.children[0]]]
-        when :masgn
-          _, rhs = node.children
-          decompose_value(rhs)
-        when :lvasgn
-          var, rhs = node.children
-          val, vars = decompose_value(rhs)
-          [val, vars + [var]]
-        when :begin
-          decompose_value(node.children.last)
-        when :and
-          left, right = node.children
-          _, left_vars = decompose_value(left)
-          val, right_vars = decompose_value(right)
-          [val, left_vars + right_vars]
-        else
-          [node, Set[]]
-        end
-      end
-
       def literal_var_type_case_select(value_node, arg_type, for_receiver: false, identity: false)
         case arg_type
         when AST::Types::Union
@@ -744,22 +766,24 @@ module Steep
         else
           types = [arg_type]
 
-          case value_node.type
-          when :nil
+          case value_node
+          when AST::Ruby::NilNode
             types.partition do |type|
               type.is_a?(AST::Types::Nil) || AST::Builtin::NilClass.instance_type?(type)
             end
-          when :true
+          when AST::Ruby::TrueNode
             types.partition do |type|
               AST::Builtin::TrueClass.instance_type?(type) ||
                 (type.is_a?(AST::Types::Literal) && type.value == true)
             end
-          when :false
+          when AST::Ruby::FalseNode
             types.partition do |type|
               AST::Builtin::FalseClass.instance_type?(type) ||
                 (type.is_a?(AST::Types::Literal) && type.value == false)
             end
-          when :int, :str, :sym
+          when AST::Ruby::IntegerNode, AST::Ruby::StringNode, AST::Ruby::SymbolNode
+            literal_type = literal_type(value_node) or raise
+
             # @type var pairs: [Array[AST::Types::t], Array[AST::Types::t]]
             pairs = [[], []]
 
@@ -768,7 +792,7 @@ module Steep
 
               case
               when type.is_a?(AST::Types::Literal)
-                if type.value == value_node.children[0]
+                if type.value == literal_type.value
                   true_types << type
                   # For `equal?`, equal values may be distinct objects (String and
                   # non-fixnum Integer literals aren't interned), so a falsy result
@@ -780,7 +804,6 @@ module Steep
               else
                 # For `==`, narrow only when the literal can be a value of `type`.
                 # e.g. `Symbol == :fatal` can be true, but `SomeClass == :fatal` cannot.
-                literal_type = AST::Types::Literal.new(value: value_node.children[0])
                 if !for_receiver || subtyping?(sub_type: literal_type, super_type: type)
                   true_types << literal_type
                 end
@@ -795,12 +818,11 @@ module Steep
       # value equality implies object identity: Symbols, fixnum Integers, `true`,
       # `false`, and `nil` are interned; Strings and non-fixnum Integers are not.
       def interned_literal?(value_node)
-        case value_node.type
-        when :sym, :true, :false, :nil
+        case value_node
+        when AST::Ruby::SymbolNode, AST::Ruby::TrueNode, AST::Ruby::FalseNode, AST::Ruby::NilNode
           true
-        when :int
-          int = value_node.children[0] #: Integer
-          FIXNUM_RANGE.include?(int)
+        when AST::Ruby::IntegerNode
+          FIXNUM_RANGE.include?(value_node.value)
         else
           false
         end
@@ -808,10 +830,9 @@ module Steep
 
       # Returns the receiver of `object.class` call
       def class_call_receiver(node)
-        if node.type == :send
-          object, method, *args = node.children
-          if object && method == :class && args.empty?
-            object
+        if node.is_a?(AST::Ruby::CallNode) && !node.safe_navigation? && !literal_block(node)
+          if node.name == :class && call_arguments(node).empty?
+            node.receiver
           end
         end
       end

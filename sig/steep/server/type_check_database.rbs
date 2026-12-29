@@ -44,6 +44,8 @@ module Steep
     # The implementation is not thread safe, assuming every call is from the master's event loop.
     #
     class TypeCheckDatabase
+      extend NodeHelper
+
       # Definition or reference of a method, constant, or RBS type name, reported by the workers
       #
       # * `name` is the fully qualified name of the entity -- a constant (`::Foo::Bar`), an instance method (`::Foo#bar`),
@@ -231,11 +233,9 @@ module Steep
       #
       def self.entries_from: (Typing typing) -> Array[Entry]
 
-      def self.constant_definition_location: (Parser::AST::Node node) -> Parser::Source::Range?
+      def self.constant_definition_location: (AST::Ruby::Node node) -> AST::Ruby::loc
 
-      def self.method_call_location: (Parser::AST::Node node) -> Parser::Source::Range?
-
-      def self.push_entry: (Array[Entry] entries, Set[Array[untyped]] seen, name: String, role: Entry::role, location: Parser::Source::Range, ?full_location: Parser::Source::Range?) -> void
+      def self.push_entry: (Array[Entry] entries, Set[Array[untyped]] seen, name: String, role: Entry::role, location: AST::Ruby::loc, ?full_location: AST::Ruby::loc?) -> void
 
       # Extracts the declarations and the type references in the RBS files (and inline RBS in Ruby files) of the environment,
       # grouped by the path of the file

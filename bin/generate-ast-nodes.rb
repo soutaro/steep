@@ -85,6 +85,13 @@ module ASTNodeGenerator
 
   ALWAYS_PRESENT_NOTE = "Prism has `nil` for an empty body, but the AST always has a node here."
 
+  # The fields that are `nil` in Prism only if the code has a syntax error
+  #
+  ALWAYS_PRESENT_VALUES = {
+    "ConstantPathNode" => %w[name],
+    "ConstantPathTargetNode" => %w[name],
+  }
+
   HEREDOC_BODY_FIELD = {
     "name" => "heredoc_body_loc",
     "type" => "location?",
@@ -206,6 +213,7 @@ module ASTNodeGenerator
       @equality = definition.fetch("equality", true)
       @note = definition["note"]
       @builder = definition["builder"]
+      @unwrap = definition.fetch("unwrap", false)
       # A `kind` of Prism is one or more names of node classes, or a description like `non-void expression`
       kinds = Array(definition["kind"]).reject { DROPPED_NODES.include?(_1) }
       @kinds = kinds.all? { node_names.include?(_1) } ? kinds : []
@@ -242,7 +250,7 @@ module ASTNodeGenerator
       when "location?"
         "optional_loc(#{source})"
       else
-        source
+        @unwrap ? "#{source} || raise" : source
       end
     end
 
@@ -406,12 +414,17 @@ module ASTNodeGenerator
     definitions = prism_nodes.map do |node|
       name = node.fetch("name")
       always_present = ALWAYS_PRESENT_BODIES.fetch(name, [])
+      always_present_values = ALWAYS_PRESENT_VALUES.fetch(name, [])
 
       fields = node.fetch("fields", []).reject { dropped_field?(_1) }.map do |field|
         field = field.slice("name", "type", "kind")
         if always_present.include?(field.fetch("name"))
           field.fetch("type") == "node?" or raise "#{name}##{field["name"]} is not an optional node"
           field = field.merge("type" => "node", "note" => ALWAYS_PRESENT_NOTE)
+        end
+        if always_present_values.include?(field.fetch("name"))
+          field.fetch("type") == "constant?" or raise "#{name}##{field["name"]} is not an optional name"
+          field = field.merge("type" => "constant", "unwrap" => true)
         end
         field
       end

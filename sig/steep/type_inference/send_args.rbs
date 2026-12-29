@@ -3,23 +3,23 @@ module Steep
     class SendArgs
       class PositionalArgs
         class NodeParamPair
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::Node
 
           attr_reader param: Interface::Function::Params::PositionalParams::param
 
-          def initialize: (node: Parser::AST::Node, param: Interface::Function::Params::PositionalParams::param) -> void
+          def initialize: (node: AST::Ruby::Node, param: Interface::Function::Params::PositionalParams::param) -> void
 
           include Equatable
 
-          def to_ary: () -> [Parser::AST::Node, Interface::Function::Params::t]
+          def to_ary: () -> [AST::Ruby::Node, Interface::Function::Params::t]
         end
 
         class NodeTypePair
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::Node
 
           attr_reader type: AST::Types::t
 
-          def initialize: (node: Parser::AST::Node, type: AST::Types::t) -> void
+          def initialize: (node: AST::Ruby::Node, type: AST::Types::t) -> void
 
           include Equatable
 
@@ -32,19 +32,19 @@ module Steep
         end
 
         class SplatArg
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::SplatNode
 
           attr_accessor type: AST::Types::t?
 
-          def initialize: (node: Parser::AST::Node) -> void
+          def initialize: (node: AST::Ruby::SplatNode) -> void
 
           include Equatable
         end
 
         class UnexpectedArg
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::Node
 
-          def initialize: (node: Parser::AST::Node) -> void
+          def initialize: (node: AST::Ruby::Node) -> void
 
           include Equatable
         end
@@ -61,7 +61,7 @@ module Steep
 
         type error_arg = UnexpectedArg | MissingArg
 
-        attr_reader args: Array[Parser::AST::Node]
+        attr_reader args: Array[AST::Ruby::Node]
 
         attr_reader index: Integer
 
@@ -69,11 +69,11 @@ module Steep
 
         attr_reader uniform: bool
 
-        def initialize: (args: Array[Parser::AST::Node], index: Integer, positional_params: Interface::Function::Params::PositionalParams?, ?uniform: bool) -> void
+        def initialize: (args: Array[AST::Ruby::Node], index: Integer, positional_params: Interface::Function::Params::PositionalParams?, ?uniform: bool) -> void
 
-        %a{pure} def node: () -> Parser::AST::Node?
+        %a{pure} def node: () -> AST::Ruby::Node?
 
-        def following_args: () -> Array[Parser::AST::Node]
+        def following_args: () -> Array[AST::Ruby::Node]
 
         %a{pure} def param: () -> Interface::Function::Params::PositionalParams::param?
 
@@ -83,14 +83,14 @@ module Steep
 
         def uniform_type: () -> AST::Types::t?
 
-        def consume: (Integer n, node: Parser::AST::Node) -> [
+        def consume: (Integer n, node: AST::Ruby::Node) -> [
           UnexpectedArg | Array[Interface::Function::Params::PositionalParams::param] | nil,
           PositionalArgs
         ]
 
         def consume0: (
           Integer n,
-          node: Parser::AST::Node,
+          node: AST::Ruby::Node,
           params: Interface::Function::Params::PositionalParams?,
           ps: Array[Interface::Function::Params::PositionalParams::param]
         ) -> (Interface::Function::Params::PositionalParams | UnexpectedArg | nil)
@@ -110,11 +110,11 @@ module Steep
         end
 
         class SplatArg
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::AssocSplatNode
 
           attr_accessor type: AST::Types::t?
 
-          def initialize: (node: Parser::AST::Node) -> void
+          def initialize: (node: AST::Ruby::AssocSplatNode) -> void
 
           include Equatable
         end
@@ -122,15 +122,15 @@ module Steep
         class UnexpectedKeyword
           attr_reader keyword: Symbol?
 
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::Node
 
           include Equatable
 
-          def initialize: (keyword: Symbol?, node: Parser::AST::Node) -> void
+          def initialize: (keyword: Symbol?, node: AST::Ruby::Node) -> void
 
-          def key_node: () -> Parser::AST::Node?
+          def key_node: () -> AST::Ruby::Node?
 
-          def value_node: () -> Parser::AST::Node?
+          def value_node: () -> AST::Ruby::Node?
         end
 
         class MissingKeyword
@@ -145,7 +145,9 @@ module Steep
 
         type error_arg = UnexpectedKeyword | MissingKeyword
 
-        attr_reader kwarg_nodes: Array[Parser::AST::Node]
+        type kwarg_node = AST::Ruby::AssocNode | AST::Ruby::AssocSplatNode
+
+        attr_reader kwarg_nodes: Array[kwarg_node]
 
         attr_reader keyword_params: Interface::Function::Params::KeywordParams
 
@@ -154,7 +156,7 @@ module Steep
         attr_reader consumed_keywords: Set[Symbol]
 
         def initialize: (
-          kwarg_nodes: Array[Parser::AST::Node],
+          kwarg_nodes: Array[kwarg_node],
           keyword_params: Interface::Function::Params::KeywordParams,
           ?index: ::Integer,
           ?consumed_keywords: Set[Symbol]
@@ -162,7 +164,7 @@ module Steep
 
         def update: (?index: Integer, ?consumed_keywords: Set[Symbol]) -> KeywordArgs
 
-        def keyword_pair: () -> Parser::AST::Node?
+        def keyword_pair: () -> kwarg_node?
 
         def required_keywords: () -> Hash[Symbol, AST::Types::t]
 
@@ -182,15 +184,15 @@ module Steep
 
         def next: () -> [arg, KeywordArgs]?
 
-        def consume_keys: (Array[Symbol] keys, node: Parser::AST::Node) -> [UnexpectedKeyword | Array[AST::Types::t], KeywordArgs]
+        def consume_keys: (Array[Symbol] keys, node: AST::Ruby::Node) -> [UnexpectedKeyword | Array[AST::Types::t], KeywordArgs]
       end
 
       class BlockPassArg
-        attr_reader node: Parser::AST::Node?
+        attr_reader node: AST::Ruby::BlockArgumentNode?
 
         attr_reader block: Interface::Block?
 
-        def initialize: (node: Parser::AST::Node?, block: Interface::Block?) -> void
+        def initialize: (node: AST::Ruby::BlockArgumentNode?, block: Interface::Block?) -> void
 
         include Equatable
 
@@ -202,7 +204,7 @@ module Steep
 
         def unexpected_block?: () -> boolish
 
-        def pair: () -> [Parser::AST::Node, Interface::Function]?
+        def pair: () -> [AST::Ruby::BlockArgumentNode, Interface::Function]?
 
         # The type of the block, as a proc type
         #
@@ -216,20 +218,20 @@ module Steep
       end
 
       class ForwardedArgs
-        attr_reader node: Parser::AST::Node
+        attr_reader node: AST::Ruby::Node
 
         attr_reader params: Interface::Function::Params
 
-        def initialize: (node: Parser::AST::Node, params: Interface::Function::Params) -> void
+        def initialize: (node: AST::Ruby::Node, params: Interface::Function::Params) -> void
       end
 
-      attr_reader node: Parser::AST::Node
+      attr_reader node: AST::Ruby::Node
 
-      attr_reader arguments: Array[Parser::AST::Node]
+      attr_reader arguments: Array[AST::Ruby::Node]
 
       attr_reader type: Interface::MethodType | AST::Types::Proc
 
-      def initialize: (node: Parser::AST::Node, arguments: Array[Parser::AST::Node], type: Interface::MethodType | AST::Types::Proc) -> void
+      def initialize: (node: AST::Ruby::Node, arguments: Array[AST::Ruby::Node], type: Interface::MethodType | AST::Types::Proc) -> void
 
       attr_reader params (): Interface::Function::Params
 
@@ -239,9 +241,9 @@ module Steep
 
       def keyword_params: () -> Interface::Function::Params::KeywordParams
 
-      def kwargs_node: () -> Parser::AST::Node?
+      def kwargs_node: () -> AST::Ruby::KeywordHashNode?
 
-      def forwarded_args_node: () -> Parser::AST::Node?
+      def forwarded_args_node: () -> AST::Ruby::Node?
 
       def positional_arg: () -> PositionalArgs
 

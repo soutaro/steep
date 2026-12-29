@@ -29,11 +29,9 @@ module Steep
 
         def run_at_comment: (line: Integer, column: Integer) -> [Integer, Array[item]]?
 
-        def range_from_loc: (Parser::Source::Range loc) -> Range
+        def at_comment?: (Position pos) -> AST::Ruby::Comment?
 
-        def at_comment?: (Position pos) -> Parser::Source::Comment?
-
-        def at_end?: (Position pos, of: Parser::Source::Map | Parser::Source::Range | nil) -> boolish
+        def at_end?: (Position pos, of: AST::Ruby::loc?) -> boolish
 
         def range_for: (Position position, ?prefix: ::String) -> Range
 
@@ -57,11 +55,25 @@ module Steep
 
         def local_variable_items_for_context: (TypeInference::Context context, position: Position, prefix: String, items: Array[item]) -> void
 
-        def constant_items_for_context: (TypeInference::Context context, position: Position, prefix: String, items: Array[item], ?parent: Parser::AST::Node?) -> void
+        def constant_items_for_context: (TypeInference::Context context, position: Position, prefix: String, items: Array[item], ?parent: ModuleHelper::constant_parent) -> void
 
         def instance_variable_items_for_context: (TypeInference::Context context, position: Position, prefix: String, items: Array[item]) -> void
 
-        def keyword_argument_items_for_method: (call_node: Parser::AST::Node, send_node: Parser::AST::Node, position: Position, prefix: String, items: Array[item]) -> void
+        # Returns the method call that has the first node in the arguments
+        #
+        # `nodes` is the nodes at the cursor position, inner node first.
+        #
+        def call_of_arguments: (Array[AST::Ruby::Node] nodes) -> NodeHelper::call_node?
+
+        # Returns the type of the receiver of a method call
+        #
+        def receiver_type: (AST::Ruby::CallNode | AST::Ruby::CallTargetNode node, TypeInference::Context context) -> AST::Types::t
+
+        # Returns the names of the keyword arguments given in a method call
+        #
+        def given_keywords: (NodeHelper::call_node call_node) -> Array[Symbol]
+
+        def keyword_argument_items_for_method: (call_node: NodeHelper::call_node, position: Position, prefix: String, items: Array[item]) -> void
 
         def index_for: (String, line: Integer, column: Integer) -> Integer
 

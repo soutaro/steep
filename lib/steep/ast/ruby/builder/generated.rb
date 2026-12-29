@@ -439,7 +439,7 @@ module Steep
         def visit_constant_path_node(node)
           ConstantPathNode.new(
             parent: convert_optional_expression(node.parent),
-            name: node.name,
+            name: node.name || raise,
             location: ConstantPathNode::Location.new(
               expression: expression_loc(node),
               delimiter: loc(node.delimiter_loc),
@@ -474,7 +474,7 @@ module Steep
         def visit_constant_path_target_node(node)
           ConstantPathTargetNode.new(
             parent: convert_optional_expression(node.parent),
-            name: node.name,
+            name: node.name || raise,
             location: ConstantPathTargetNode::Location.new(
               expression: expression_loc(node),
               delimiter: loc(node.delimiter_loc),

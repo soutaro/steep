@@ -4,13 +4,13 @@ module Steep
   module Services
     module HoverProvider
       class TypeContent
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::Node
 
           attr_reader type: AST::Types::t
 
-          attr_reader location: Parser::Source::Range
+          attr_reader location: AST::Ruby::loc
 
-          def initialize: (node: Parser::AST::Node, type: AST::Types::t, location: Parser::Source::Range) -> void
+          def initialize: (node: AST::Ruby::Node, type: AST::Types::t, location: AST::Ruby::loc) -> void
         end
 
         # Hover content for a local variable, references or assignments
@@ -25,43 +25,43 @@ module Steep
         # # ^           Location covers
         # ```
         class VariableContent
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::Node
 
           attr_reader name: Symbol
 
           attr_reader type: AST::Types::t
 
-          attr_reader location: Parser::Source::Range
+          attr_reader location: AST::Ruby::loc
 
-          def initialize: (node: Parser::AST::Node, name: Symbol, type: AST::Types::t, location: Parser::Source::Range) -> void
+          def initialize: (node: AST::Ruby::Node, name: Symbol, type: AST::Types::t, location: AST::Ruby::loc) -> void
         end
 
         class TypeAssertionContent
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::Node
 
           attr_reader original_type: AST::Types::t
 
           attr_reader asserted_type: AST::Types::t
 
-          attr_reader location: Parser::Source::Range
+          attr_reader location: AST::Ruby::loc
 
-          def initialize: (node: Parser::AST::Node, original_type: AST::Types::t, asserted_type: AST::Types::t, location: Parser::Source::Range) -> void
+          def initialize: (node: AST::Ruby::Node, original_type: AST::Types::t, asserted_type: AST::Types::t, location: AST::Ruby::loc) -> void
         end
 
         class MethodCallContent
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::Node
 
           type call = TypeInference::MethodCall::Typed | TypeInference::MethodCall::Special | TypeInference::MethodCall::Error
 
           attr_reader method_call: call
 
-          attr_reader location: Parser::Source::Range
+          attr_reader location: AST::Ruby::loc
 
-          def initialize: (node: Parser::AST::Node, method_call: TypeInference::MethodCall::t, location: Parser::Source::Range) -> void
+          def initialize: (node: AST::Ruby::Node, method_call: TypeInference::MethodCall::t, location: AST::Ruby::loc) -> void
         end
 
         class DefinitionContent
-          attr_reader node: Parser::AST::Node
+          attr_reader node: AST::Ruby::Node
 
           attr_reader method_name: method_name
 
@@ -69,13 +69,13 @@ module Steep
 
           attr_reader definition: ::RBS::Definition::Method
 
-          attr_reader location: Parser::Source::Range
+          attr_reader location: AST::Ruby::loc
 
-          def initialize: (node: Parser::AST::Node, method_name: method_name, method_type: ::Steep::Interface::MethodType, definition: ::RBS::Definition::Method, location: Parser::Source::Range) -> void
+          def initialize: (node: AST::Ruby::Node, method_name: method_name, method_type: ::Steep::Interface::MethodType, definition: ::RBS::Definition::Method, location: AST::Ruby::loc) -> void
         end
 
         class ConstantContent
-          attr_reader location: Parser::Source::Range
+          attr_reader location: AST::Ruby::loc
 
           attr_reader full_name: ::RBS::TypeName
 
@@ -95,7 +95,7 @@ module Steep
 
           attr_reader constant_decl(): ::RBS::Environment::ConstantEntry?
 
-          def initialize: (location: Parser::Source::Range, full_name: ::RBS::TypeName, type: AST::Types::t, decl: decl) -> void
+          def initialize: (location: AST::Ruby::loc, full_name: ::RBS::TypeName, type: AST::Types::t, decl: decl) -> void
 
           def comments: () -> Array[::RBS::AST::Comment]
 

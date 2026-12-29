@@ -3,6 +3,7 @@ module Steep
     module Ruby
       class Base
         include Helper
+        include NodeHelper
 
         attr_reader :node
         attr_reader :location
@@ -22,6 +23,56 @@ module Steep
 
         def diagnostic_code
           "Ruby::#{error_name}"
+        end
+
+        private
+
+        # The name of the node in the messages, like `array` for `ArrayNode`
+        def syntax_name(node)
+          node.type.name.delete_suffix("_node")
+        end
+
+        # The location of the name in the node, or the node itself if it is nothing but the name
+        def name_location(node)
+          case node
+          when AST::Ruby::ConstantPathWriteNode, AST::Ruby::ConstantPathOrWriteNode, AST::Ruby::ConstantPathAndWriteNode, AST::Ruby::ConstantPathOperatorWriteNode
+            node.target.location.name
+          else
+            location = node.location #: untyped
+            location.respond_to?(:name) ? location.name : location.expression
+          end
+        end
+
+        # The location of the key of a hash or a keyword argument, that is `foo` of `foo: 1`
+        def key_location(node)
+          if node.is_a?(AST::Ruby::SymbolNode) && !node.location.opening
+            node.location.content
+          else
+            node.location.expression
+          end
+        end
+
+        # The location from the name of the method that is called to the end of the arguments, without the block
+        def method_call_location(node)
+          name = method_name_location(node)
+
+          last =
+            case node
+            when AST::Ruby::CallNode
+              if node.block.is_a?(AST::Ruby::BlockNode)
+                node.location.closing || node.arguments&.location&.expression || name
+              end
+            when AST::Ruby::SuperNode
+              if node.block.is_a?(AST::Ruby::BlockNode)
+                node.location.rparen || node.arguments&.location&.expression || name
+              end
+            when AST::Ruby::ForwardingSuperNode
+              name
+            end
+
+          last ||= node.location.expression
+
+          RBS::Location.new(name.buffer, name.start_pos, last.end_pos)
         end
       end
 
@@ -62,6 +113,24 @@ module Steep
       end
 
       class IncompatibleAssignment < Base
+        VARIABLE_ASSIGNMENT_NODES = [
+          AST::Ruby::LocalVariableWriteNode, AST::Ruby::LocalVariableTargetNode,
+          AST::Ruby::LocalVariableOrWriteNode, AST::Ruby::LocalVariableAndWriteNode, AST::Ruby::LocalVariableOperatorWriteNode,
+          AST::Ruby::InstanceVariableWriteNode, AST::Ruby::InstanceVariableTargetNode,
+          AST::Ruby::InstanceVariableOrWriteNode, AST::Ruby::InstanceVariableAndWriteNode, AST::Ruby::InstanceVariableOperatorWriteNode,
+          AST::Ruby::ClassVariableWriteNode, AST::Ruby::ClassVariableTargetNode,
+          AST::Ruby::ClassVariableOrWriteNode, AST::Ruby::ClassVariableAndWriteNode, AST::Ruby::ClassVariableOperatorWriteNode,
+          AST::Ruby::GlobalVariableWriteNode, AST::Ruby::GlobalVariableTargetNode,
+          AST::Ruby::GlobalVariableOrWriteNode, AST::Ruby::GlobalVariableAndWriteNode, AST::Ruby::GlobalVariableOperatorWriteNode
+        ].freeze #: Array[Class]
+
+        CONSTANT_ASSIGNMENT_NODES = [
+          AST::Ruby::ConstantWriteNode, AST::Ruby::ConstantTargetNode,
+          AST::Ruby::ConstantOrWriteNode, AST::Ruby::ConstantAndWriteNode, AST::Ruby::ConstantOperatorWriteNode,
+          AST::Ruby::ConstantPathWriteNode, AST::Ruby::ConstantPathTargetNode,
+          AST::Ruby::ConstantPathOrWriteNode, AST::Ruby::ConstantPathAndWriteNode, AST::Ruby::ConstantPathOperatorWriteNode
+        ].freeze #: Array[Class]
+
         attr_reader :lhs_type
         attr_reader :rhs_type
         attr_reader :result
@@ -78,10 +147,10 @@ module Steep
         def header_line
           node = node() or raise
 
-          element = case node.type
-                    when :ivasgn, :lvasgn, :gvasgn, :cvasgn
+          element = case node
+                    when *VARIABLE_ASSIGNMENT_NODES
                       "a variable"
-                    when :casgn
+                    when *CONSTANT_ASSIGNMENT_NODES
                       "a constant"
                     else
                       "an expression"
@@ -109,20 +178,7 @@ module Steep
         attr_reader :params
 
         def initialize(node:, params:)
-          send = case node.type
-                 when :send, :csend
-                   node
-                 when :block, :numblock, :itblock
-                   node.children[0]
-                 end
-
-          loc = if send
-                  send.loc.selector.with(end_pos: send.loc.expression.end_pos) # steep:ignore NoMethod
-                else
-                  node.loc.expression
-                end
-
-          super(node: node, location: loc)
+          super(node: node, location: method_call_location(node))
           @params = params
         end
 
@@ -136,15 +192,7 @@ module Steep
         attr_reader :params
 
         def initialize(node:, params:)
-          loc = case node.type
-                when :pair
-                  node.children[0].location.expression
-                when :kwsplat
-                  node.location.expression
-                else
-                  raise
-                end
-          super(node: node, location: loc)
+          super(node: node, location: node.is_a?(AST::Ruby::AssocNode) ? key_location(node.key) : node.location.expression)
           @params = params
         end
 
@@ -160,20 +208,7 @@ module Steep
         attr_reader :missing_keywords
 
         def initialize(node:, params:, missing_keywords:)
-          send = case node.type
-                 when :send, :csend
-                   node
-                 when :block, :numblock, :itblock
-                   node.children[0]
-                 end
-
-          loc = if send
-                  send.loc.selector.with(end_pos: send.loc.expression.end_pos) # steep:ignore NoMethod
-                else
-                  node.loc.expression
-                end
-
-          super(node: node, location: loc)
+          super(node: node, location: method_call_location(node))
 
           @params = params
           @missing_keywords = missing_keywords
@@ -234,26 +269,13 @@ module Steep
         end
       end
 
-      module MethodCallLocation
-        def self.of(node)
-          case node.type
-          when :send
-            loc = _ = nil
-            loc ||= node.loc.operator if node.loc.respond_to?(:operator) # steep:ignore NoMethod
-            loc ||= node.loc.selector if node.loc.respond_to?(:selector) # steep:ignore NoMethod
-            loc
-          when :block, :numblock, :itblock
-            node.children[0].loc.selector
-          end
-        end
-      end
-
       class NoMethod < Base
         attr_reader :type
         attr_reader :method
 
         def initialize(node:, type:, method:)
-          super(node: node, location: MethodCallLocation.of(node) || node.loc.expression)
+          equal = node.location.equal if node.is_a?(AST::Ruby::CallNode)
+          super(node: node, location: equal || method_name_location(node))
           @type = type
           @method = method
         end
@@ -267,7 +289,8 @@ module Steep
         attr_reader :method_name
 
         def initialize(node:, method_name:)
-          super(node: node, location: MethodCallLocation.of(node) || node.loc.expression)
+          equal = node.location.equal if node.is_a?(AST::Ruby::CallNode)
+          super(node: node, location: equal || method_name_location(node))
           @method_name = method_name
         end
 
@@ -317,8 +340,7 @@ module Steep
         attr_reader :method_type
 
         def initialize(node:, method_type:)
-          loc = node.loc.begin.join(node.loc.end) # steep:ignore NoMethod
-          super(node: node, location: loc)
+          super(node: node, location: (node.block || node).location.expression)
           @method_type = method_type
         end
 
@@ -331,7 +353,7 @@ module Steep
         attr_reader :method_type
 
         def initialize(node:, method_type:)
-          super(node: node, location: (node.type == :super || node.type == :zsuper) ? node.loc.keyword : node.loc.selector) # steep:ignore NoMethod
+          super(node: node, location: method_name_location(node))
           @method_type = method_type
         end
 
@@ -367,7 +389,8 @@ module Steep
         include ResultPrinter
 
         def initialize(node:, expected:, actual:, result:)
-          super(node: node, location: node.loc.begin.join(node.loc.end)) # steep:ignore NoMethod
+          location = node.location
+          super(node: node, location: RBS::Location.new(location.opening.buffer, location.opening.start_pos, location.closing.end_pos))
           @expected = expected
           @actual = actual
           @result = result
@@ -406,7 +429,7 @@ module Steep
       class UnexpectedJumpValue < Base
         def header_line
           node = node() or raise
-          "The value given to #{node.type} will be ignored"
+          "The value given to #{syntax_name(node)} will be ignored"
         end
       end
 
@@ -414,22 +437,16 @@ module Steep
         attr_reader :name
 
         def initialize(node:, name:)
-          case node.type
-          when :module, :class
-            location = node.loc.name # steep:ignore NoMethod
-          else
-            raise "Unexpected node: #{node.type}"
-          end
-          super(node: node, location: location)
+          super(node: node, location: node.constant_path.location.expression)
 
           @name = name
         end
 
         def header_line
-          case node&.type
-          when :module
+          case node
+          when AST::Ruby::ModuleNode
             "#{name} is declared as a class in RBS"
-          when :class
+          when AST::Ruby::ClassNode
             "#{name} is declared as a module in RBS"
           else
             raise
@@ -441,13 +458,17 @@ module Steep
         attr_reader :method_type
 
         def initialize(node:, method_type:)
-          args = case node.type
-                 when :def
-                   node.children[1]
-                 when :defs
-                   node.children[2]
-                 end #: Parser::AST::Node?
-          super(node: node, location: args&.loc&.expression || node.loc.name) # steep:ignore NoMethod
+          lparen = node.location.lparen
+          rparen = node.location.rparen
+
+          location =
+            if lparen && rparen
+              RBS::Location.new(lparen.buffer, lparen.start_pos, rparen.end_pos)
+            else
+              node.parameters&.location&.expression || node.location.name
+            end
+
+          super(node: node, location: location)
           @method_type = method_type
         end
 
@@ -513,7 +534,7 @@ module Steep
         include ResultPrinter
 
         def initialize(node:, expected:, actual:, result:)
-          super(node: node, location: node.loc.name) # steep:ignore NoMethod
+          super(node: node, location: node.location.name)
           @expected = expected
           @actual = actual
           @result = result
@@ -530,7 +551,7 @@ module Steep
         include ResultPrinter
 
         def initialize(node:, expected:, actual:, result:, method_name:)
-          super(node: node, location: node.loc.name)
+          super(node: node, location: node.location.name)
           @expected = expected
           @actual = actual
           @result = result
@@ -571,7 +592,7 @@ module Steep
         attr_reader :missing_method
 
         def initialize(node:, module_name:, kind:, missing_method:)
-          super(node: node, location: node.children[0].loc.expression)
+          super(node: node, location: node.constant_path.location.expression)
           @module_name = module_name
           @kind = kind
           @missing_method = missing_method
@@ -593,7 +614,7 @@ module Steep
         attr_reader :method_name
 
         def initialize(node:, module_name:, method_name:)
-          super(node: node, location: node.children[0].loc.expression)
+          super(node: node, location: node.constant_path.location.expression)
           @module_name = module_name
           @method_name = method_name
         end
@@ -608,7 +629,7 @@ module Steep
         attr_reader :kind
 
         def initialize(node:, name:)
-          super(node: node, location: node.loc.name) # steep:ignore NoMethod
+          super(node: node, location: name_location(node))
           @name = name
           @kind = :constant
         end
@@ -635,7 +656,7 @@ module Steep
         attr_reader :name
 
         def initialize(node:, name:)
-          super(node: node, location: node.loc.name)  # steep:ignore NoMethod
+          super(node: node, location: name_location(node))
           @name = name
         end
 
@@ -648,7 +669,7 @@ module Steep
         attr_reader :name
 
         def initialize(node:, name:)
-          super(node: node, location: node.loc.name) # steep:ignore NoMethod
+          super(node: node, location: name_location(node))
           @name = name
         end
 
@@ -770,7 +791,7 @@ module Steep
             message
           else
             node = node() or raise
-            "Syntax `#{node.type}` is not supported in Steep"
+            "Syntax `#{syntax_name(node)}` is not supported in Steep"
           end
         end
       end
@@ -977,7 +998,7 @@ module Steep
 
         def initialize(comment:)
           @comment = comment
-          super(node: nil, location: comment.location.expression)
+          super(node: nil, location: comment.location)
         end
 
         def header_line
@@ -997,8 +1018,9 @@ module Steep
 
       class UnannotatedEmptyCollection < Base
         def header_line
-          node or raise
-          "Empty #{node.type} doesn't have type annotation"
+          node = node() or raise
+          name = node.is_a?(AST::Ruby::KeywordHashNode) ? "kwargs" : syntax_name(node)
+          "Empty #{name} doesn't have type annotation"
         end
       end
 
@@ -1006,7 +1028,7 @@ module Steep
         attr_reader :key
 
         def initialize(key:, node:)
-          super(node: node)
+          super(node: node, location: key_location(node))
           @key = key
         end
 
@@ -1021,19 +1043,12 @@ module Steep
         def initialize(method_name:, type_name:, node:)
           @method_name = method_name
           @type_name = type_name
-          super(node: node, location: (_ = node.loc).name)
+          super(node: node, location: node.location.name)
         end
 
         def header_line
-          name =
-              case node.type
-              when :def
-                "#{type_name}##{method_name}"
-              when :defs
-                "#{type_name}.#{method_name}"
-              else
-                raise
-              end
+          node = node() #: AST::Ruby::DefNode
+          name = node.receiver ? "#{type_name}.#{method_name}" : "#{type_name}##{method_name}"
           "Method `#{name}` is not declared in RBS"
         end
       end
@@ -1043,7 +1058,7 @@ module Steep
 
         def initialize(method_name:, node:)
           @method_name = method_name
-          super(node: node, location: (_ = node.loc).name)
+          super(node: node, location: node.location.name)
         end
 
         def header_line
@@ -1061,12 +1076,13 @@ module Steep
 
         def header_line
           header =
-            case node&.type
-            when :send, :csend, :block, :numblock, :itblock
+            case node
+            when AST::Ruby::CallNode, AST::Ruby::SuperNode, AST::Ruby::ForwardingSuperNode
               "The method is deprecated"
-            when :const, :casgn
+            when AST::Ruby::ConstantReadNode, AST::Ruby::ConstantPathNode, AST::Ruby::ConstantWriteNode, AST::Ruby::ConstantPathWriteNode,
+              AST::Ruby::ConstantTargetNode, AST::Ruby::ConstantPathTargetNode
               "The constant is deprecated"
-            when :gvar, :gvasgn
+            when AST::Ruby::GlobalVariableReadNode, AST::Ruby::GlobalVariableWriteNode, AST::Ruby::GlobalVariableTargetNode
               "The global variable is deprecated"
             else
               raise "Unexpected node: #{node}"

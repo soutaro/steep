@@ -785,10 +785,10 @@ module Steep
         end
 
         attr_reader parent: Node?
-        attr_reader name: Symbol?
+        attr_reader name: Symbol
         attr_reader location (): Location
 
-        def initialize: (parent: Node?, name: Symbol?, location: Location) -> void
+        def initialize: (parent: Node?, name: Symbol, location: Location) -> void
 
         def type: () -> :constant_path_node
       end
@@ -841,10 +841,10 @@ module Steep
         end
 
         attr_reader parent: Node?
-        attr_reader name: Symbol?
+        attr_reader name: Symbol
         attr_reader location (): Location
 
-        def initialize: (parent: Node?, name: Symbol?, location: Location) -> void
+        def initialize: (parent: Node?, name: Symbol, location: Location) -> void
 
         def type: () -> :constant_path_target_node
       end

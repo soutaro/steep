@@ -234,6 +234,18 @@ module Steep
         def multi_write_node_rest: (Prism::MultiWriteNode node) -> untyped
 
         def multi_write_node_rights: (Prism::MultiWriteNode node) -> Array[untyped]
+
+        # Builder of the tree without the method definitions that the position is outside of
+        #
+        # The method definition is replaced with its receiver, or `nil`.
+        #
+        class PartialBuilder < Builder
+          attr_reader position: Integer
+
+          def initialize: (RBS::Buffer buffer, position: Integer, factory: AST::Types::Factory) -> void
+
+          def visit_def_node: (Prism::DefNode node) -> untyped
+        end
       end
     end
   end

@@ -5,6 +5,8 @@ module Steep
                          | ClassTypeContent | InterfaceTypeContent | TypeAliasContent
 
       class Ruby
+        include NodeHelper
+
         attr_reader service: TypeCheckService
 
         def initialize: (service: TypeCheckService) -> void
@@ -21,6 +23,12 @@ module Steep
         def content_for: (target: Project::Target, path: Pathname, line: Integer, column: Integer) -> Ruby::content?
 
         def content_for_inline: (target: Project::Target, path: Pathname, line: Integer, column: Integer) -> Ruby::content?
+
+        # The nodes of the references and the assignments to local variables
+        type local_variable_node = AST::Ruby::LocalVariableReadNode | AST::Ruby::LocalVariableTargetNode | AST::Ruby::LocalVariableWriteNode
+                                 | AST::Ruby::LocalVariableOperatorWriteNode | AST::Ruby::LocalVariableOrWriteNode | AST::Ruby::LocalVariableAndWriteNode
+
+        def variable_content: (local_variable_node node, AST::Ruby::loc location, Typing typing) -> VariableContent
 
         def type_name_content: (::RBS::Environment environment, ::RBS::TypeName type_name, ::RBS::Location location) -> (ClassTypeContent | InterfaceTypeContent | TypeAliasContent | nil)
       end

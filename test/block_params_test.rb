@@ -12,43 +12,44 @@ class BlockParamsTest < Minitest::Test
 
   def block_params(src)
     source = parse_ruby(src)
-    args = source.node.children[1]
-    annotations = source.annotations(block: source.node, factory: factory, context: nil)
-    params = BlockParams.from_node(args, annotations: annotations)
-    yield params, args.children
+    node = dig(source.node, 0)
+    block = node.is_a?(Steep::AST::Ruby::LambdaNode) ? node : dig(node, :block)
+    annotations = source.annotations(block: block, factory: factory, context: nil)
+    params = BlockParams.from_node(block.parameters, annotations: annotations)
+    yield params, block.parameters&.parameters&.each_child_node.to_a
   end
 
   def test_1
     with_factory do
       block_params("proc {|a, b = 1, *c, d, &e| }") do |params, args|
         assert_equal [
-                       BlockParams::Param.new(var: args[0].children[0],
+                       BlockParams::Param.new(var: args[0].name,
                                               type: nil,
                                               value: nil,
                                               node: args[0])
                      ],
                      params.leading_params
         assert_equal [
-                       BlockParams::Param.new(var: args[1].children[0],
+                       BlockParams::Param.new(var: args[1].name,
                                               type: nil,
-                                              value: parse_ruby("1").node,
+                                              value: dig(parse_ruby("1").node, 0),
                                               node: args[1])
                      ],
                      params.optional_params
-        assert_equal BlockParams::Param.new(var: args[2].children[0],
+        assert_equal BlockParams::Param.new(var: args[2].name,
                                             type: nil,
                                             value: nil,
                                             node: args[2]),
                      params.rest_param
         assert_equal [
-                       BlockParams::Param.new(var: args[3].children[0],
+                       BlockParams::Param.new(var: args[3].name,
                                               type: nil,
                                               value: nil,
                                               node: args[3])
                      ],
                      params.trailing_params
         assert_equal(
-          BlockParams::Param.new(var: args[4].children[0], type: nil, value: nil, node: args[4]),
+          BlockParams::Param.new(var: args[4].name, type: nil, value: nil, node: args[4]),
           params.block_param
         )
       end
@@ -69,18 +70,18 @@ proc {|a, b=1, *c, d, &e|
 }
       EOR
 
-      block = src.node.children.last
+      block = dig(src.node, 1, :block)
       annots = src.annotations(block: block, factory: factory, context: nil)
-      params = BlockParams.from_node(block.children[1], annotations: annots)
-      args = block.children[1].children
+      params = BlockParams.from_node(block.parameters, annotations: annots)
+      args = block.parameters.parameters.each_child_node.to_a
 
-      assert_equal [BlockParams::Param.new(var: args[0].children[0], type: parse_type("::String"), value: nil, node: args[0])], params.leading_params
-      assert_equal [BlockParams::Param.new(var: args[1].children[0], type: nil, value: parse_ruby("1").node, node: args[1])], params.optional_params
-      assert_equal BlockParams::Param.new(var: args[2].children[0], type: parse_type("::Array[::Symbol]"), value: nil, node: args[2]), params.rest_param
-      assert_equal [BlockParams::Param.new(var: args[3].children[0], type: nil, value: nil, node: args[3])], params.trailing_params
+      assert_equal [BlockParams::Param.new(var: args[0].name, type: parse_type("::String"), value: nil, node: args[0])], params.leading_params
+      assert_equal [BlockParams::Param.new(var: args[1].name, type: nil, value: dig(parse_ruby("1").node, 0), node: args[1])], params.optional_params
+      assert_equal BlockParams::Param.new(var: args[2].name, type: parse_type("::Array[::Symbol]"), value: nil, node: args[2]), params.rest_param
+      assert_equal [BlockParams::Param.new(var: args[3].name, type: nil, value: nil, node: args[3])], params.trailing_params
       assert_equal(
         BlockParams::Param.new(
-          var: args[4].children[0],
+          var: args[4].name,
           type: parse_type("^() -> void"),
           value: nil,
           node: args[4]
@@ -279,9 +280,9 @@ proc {|a, b=1, *c, d|
 }
       EOR
 
-      block = src.node
+      block = dig(src.node, 0, :block)
       annots = src.annotations(block: block, factory: factory, context: nil)
-      params = BlockParams.from_node(block.children[1], annotations: annots)
+      params = BlockParams.from_node(block.parameters, annotations: annots)
 
       param_type = params.params_type()
       assert_equal [parse_type("untyped")], param_type.required
@@ -303,9 +304,9 @@ proc {|a, b=1, *c, d|
 }
       EOR
 
-      block = src.node
+      block = dig(src.node, 0, :block)
       annots = src.annotations(block: block, factory: factory, context: nil)
-      params = BlockParams.from_node(block.children[1], annotations: annots)
+      params = BlockParams.from_node(block.parameters, annotations: annots)
 
       param_type = params.params_type()
       assert_equal [parse_type("::String")], param_type.required
@@ -328,9 +329,9 @@ proc {|a, b=1, *c|
 }
       EOR
 
-      block = src.node
+      block = dig(src.node, 0, :block)
       annots = src.annotations(block: block, factory: factory, context: nil)
-      params = BlockParams.from_node(block.children[1], annotations: annots)
+      params = BlockParams.from_node(block.parameters, annotations: annots)
 
       yield_self do
         hint = param_type(required: ["::String"], optional: ["::Integer"], rest: "::Symbol")
@@ -530,10 +531,7 @@ end
   def test_unnamed_multi
     with_factory do
       block_params("proc {|(*)| }") do |params, args|
-        param = BlockParams::Param.new(var: nil,
-                                    type: nil,
-                                    value: nil,
-                                    node: args[0])
+        param = BlockParams::MultipleParam.new(node: args[0], params: [])
         assert_equal [param],
                      params.leading_params
       end

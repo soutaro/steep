@@ -3,9 +3,11 @@ module Steep
     # This class provides an abstraction for multiple assignments.
     #
     class MultipleAssignment
-      type node_type_pair = [Parser::AST::Node, AST::Types::t]
+      include NodeHelper
 
-      # Encapsulate assignments included in one `masgn` node
+      type node_type_pair = [AST::Ruby::Node, AST::Types::t]
+
+      # Encapsulate assignments included in one `MultiWriteNode`
       #
       # ```ruby
       #   a, *b, c = rhs
@@ -54,23 +56,23 @@ module Steep
       # 3. If `rhs_type` is `untyped`, it returns an Assignments with `untyped` type
       # 4. It returns `nil` otherwise
       #
-      def expand: (Parser::AST::Node mlhs, AST::Types::t rhs_type, bool optional) -> Assignments?
+      def expand: (AST::Ruby::MultiWriteNode | AST::Ruby::MultiTargetNode mlhs, AST::Types::t rhs_type, bool optional) -> Assignments?
 
       # Returns a type hint for multiple assignment right hand side
       #
       # It constructs a structure of tuple types, based on the assignment lhs, and variable types.
       #
-      def hint_for_mlhs: (Parser::AST::Node mlhs, TypeEnv env) -> AST::Types::t?
+      def hint_for_mlhs: (AST::Ruby::Node mlhs, TypeEnv env) -> AST::Types::t?
 
       private
 
-      def expand_tuple: (Array[Parser::AST::Node] assignments, AST::Types::t rhs_type, Array[AST::Types::t] types, bool optional) -> Assignments
+      def expand_tuple: (Array[AST::Ruby::Node] assignments, AST::Types::t rhs_type, Array[AST::Types::t] types, bool optional) -> Assignments
 
-      def expand_array: (Array[Parser::AST::Node] assignments, AST::Types::Name::Instance rhs_type, bool optional) -> Assignments
+      def expand_array: (Array[AST::Ruby::Node] assignments, AST::Types::Name::Instance rhs_type, bool optional) -> Assignments
 
-      def expand_any: (Array[Parser::AST::Node] assignments, AST::Types::t rhs_type, AST::Types::t element_type, bool optional) -> Assignments
+      def expand_any: (Array[AST::Ruby::Node] assignments, AST::Types::t rhs_type, AST::Types::t element_type, bool optional) -> Assignments
 
-      def expand_else: (Array[Parser::AST::Node] assignments, AST::Types::t rhs_type, bool optional) -> Assignments
+      def expand_else: (Array[AST::Ruby::Node] assignments, AST::Types::t rhs_type, bool optional) -> Assignments
     end
   end
 end
