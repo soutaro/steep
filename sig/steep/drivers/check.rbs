@@ -47,6 +47,8 @@ module Steep
 
       def save_expectations: (project: Project, all_files: Array[Pathname], expectations_path: Pathname, notifications: Array[untyped]) -> Integer
 
+      def print_out_of_project_diagnostics: (project: Project, all_files: Array[Pathname], notifications: Array[untyped]) -> Integer
+
       def print_result: (project: Project, notifications: Array[untyped]) -> Integer
 
       def pluralize: (String, Integer count) -> String
