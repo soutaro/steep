@@ -92,4 +92,6 @@ class TypeCheckServiceTest < Minitest::Test
   def test_typecheck_source__ancestor_error_with_library_location: () -> untyped
 
   def test_typecheck_source__ancestor_error_with_user_file_location: () -> untyped
+
+  def test_type_check_file__runtime_error: () -> untyped
 end

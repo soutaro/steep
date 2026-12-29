@@ -1423,7 +1423,7 @@ module Steep
       class UnexpectedError < Base
         attr_reader error: Exception
 
-        def initialize: (node: Parser::AST::Node, error: Exception) -> void
+        def initialize: (node: Parser::AST::Node?, error: Exception, ?location: location?) -> void
 
         def header_line: () -> String
       end

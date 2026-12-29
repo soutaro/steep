@@ -1249,4 +1249,28 @@ RUBY
     end
   end
 
+  def test_type_check_file__runtime_error
+    # A RuntimeError that stops the type check of a file is reported on the file (#2356)
+    service = Services::TypeCheckService.new(project: project)
+    service.update(changes: reset_changes)
+
+    target = project.targets.find { _1.name == :core } or raise
+    subtyping = service.signature_services.fetch(:core).current_subtyping or raise
+    path = Pathname("lib/core.rb")
+
+    ["", "1 + 2\n", "# こんにちは\nputs 1"].each do |text|
+      file = service.type_check_file(target: target, subtyping: subtyping, path: path, text: text) { raise "boom" }
+
+      assert_nil file.typing
+      assert_equal text, file.content
+      assert_any!(file.diagnostics, size: 1) do |error|
+        assert_instance_of Diagnostic::Ruby::UnexpectedError, error
+        assert_nil error.node
+        assert_instance_of RuntimeError, error.error
+        assert_equal "boom", error.error.message
+        assert_equal path, Pathname(error.location.buffer.name)
+        assert_equal text, error.location.source
+      end
+    end
+  end
 end

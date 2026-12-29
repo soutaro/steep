@@ -113,5 +113,7 @@ class CLITest < Minitest::Test
 
   def test_query_definition_returns_result: () -> untyped
 
+  def test_check_unexpected_error_on_file: () -> untyped
+
   def test_check_library_rbs_error: () -> untyped
 end
