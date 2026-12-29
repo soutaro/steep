@@ -1,0 +1,24 @@
+module Steep
+  module AST
+    module Ruby
+      # A comment in Ruby code
+      class Comment
+        # The range of the comment
+        #
+        # It starts at `#` or `=begin`.
+        #
+        attr_reader location: loc
+
+        @inline: bool
+
+        def initialize: (location: loc, inline: bool) -> void
+
+        # Returns `true` if the comment starts with `#`, and `false` if it is a `=begin` comment
+        def inline?: () -> bool
+
+        # The source code of the comment
+        def text: () -> String
+      end
+    end
+  end
+end

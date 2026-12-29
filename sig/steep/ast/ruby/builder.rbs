@@ -1,0 +1,240 @@
+module Steep
+  module AST
+    module Ruby
+      # Builder translates Ruby code to the tree of `Node`
+      #
+      # It parses the code with Prism, and makes the nodes of the same structure, with the differences for type
+      # checking:
+      #
+      # * A body, of a method definition or a branch of `if` for example, has a `StatementsNode` with its range in the
+      #   source code, even if the body is empty. The node has the annotations written in the range, like
+      #   `# @type var x: String`.
+      # * An expression that has a `#: T` comment at the end of the line is in a `TypeAssertionNode`, and a method call
+      #   that has a `#$ T` comment at the end of the line of the method name is in a `TypeApplicationNode`.
+      # * The offsets of the locations are in characters, not in bytes.
+      #
+      # ```ruby
+      # node, comments = Builder.parse(buffer, factory: factory)
+      # ```
+      #
+      # A builder is also a visitor of Prism nodes: `prism_node.accept(builder)` returns the translated node.
+      # `bin/generate-ast-nodes.rb` generates the `visit_*` methods for the nodes that Prism has with the same fields.
+      #
+      class Builder
+        type type_comment = AST::Node::TypeAssertion | AST::Node::TypeApplication
+
+        # The error that the Ruby code has
+        class SyntaxError < StandardError
+          attr_reader location: loc
+
+          def initialize: (String message, location: loc) -> void
+        end
+
+        include PrismCompat
+
+        NO_ANNOTATIONS: Array[AST::Annotation::t]
+
+        TRANSPARENT_NODES: Set[Class]
+
+        ATTRIBUTE_METHODS: Array[Symbol]
+
+        attr_reader buffer: RBS::Buffer
+
+        attr_reader factory: AST::Types::Factory
+
+        @source: String
+
+        # The offsets in characters of the offsets in bytes, if the source code has a non ASCII character
+        @char_offsets: Array[Integer]?
+
+        # The annotations that are not attached to a `StatementsNode` yet, with the positions of the comments
+        #
+        # The annotations are sorted by the positions.
+        #
+        @annotations: Array[[Integer, AST::Annotation::t]]
+
+        # The type comments of the lines, without the ones that the current node cannot have
+        @type_comments: Hash[Integer, type_comment]
+
+        @no_type_comments: Hash[Integer, type_comment]
+
+        # A string that has a byte for each position of the source code
+        #
+        # The byte is `1` if the position is between the beginning of a line and a type comment of the line.
+        # `nil` if the source code has no type comment.
+        #
+        @type_comment_lines: String?
+
+        # The range of the last node that has a type comment, and the end of the comment
+        @extension_start: Integer
+
+        @extension_node_end: Integer
+
+        @extension_end: Integer
+
+        # Parses the Ruby code and returns the tree and the comments
+        #
+        # Raises `SyntaxError` if the code has a syntax error, and `AnnotationParser::SyntaxError` if an annotation has.
+        #
+        def self.parse: (RBS::Buffer buffer, factory: AST::Types::Factory) -> [ProgramNode, Array[Comment]]
+
+        def initialize: (RBS::Buffer buffer, factory: AST::Types::Factory) -> void
+
+        def parse: () -> [ProgramNode, Array[Comment]]
+
+        def visit_statements_node: (Prism::StatementsNode node) -> StatementsNode
+
+        def visit_begin_node: (Prism::BeginNode node) -> BeginNode
+
+        def visit_rescue_node: (Prism::RescueNode node) -> RescueNode
+
+        def visit_when_node: (Prism::WhenNode node) -> WhenNode
+
+        def visit_in_node: (Prism::InNode node) -> InNode
+
+        def visit_missing_node: (Prism::Node node) -> bot
+
+        alias visit_error_recovery_node visit_missing_node
+
+        private
+
+        def char_offsets: (String source) -> Array[Integer]
+
+        def char_offset: (Integer byte_offset) -> Integer
+
+        def loc: (Prism::Location location) -> loc
+
+        def optional_loc: (Prism::Location? location) -> loc?
+
+        def range_loc: (Integer start_offset, Integer end_offset) -> loc
+
+        def expression_loc: (Prism::Node node) -> loc
+
+        def line_of: (Integer pos) -> Integer
+
+        def heredoc_body_loc: (Prism::StringNode | Prism::XStringNode | Prism::InterpolatedStringNode | Prism::InterpolatedXStringNode node) -> loc?
+
+        def scan_comments: (Array[Comment] comments) -> void
+
+        # Returns the annotations between the positions, and deletes them from `@annotations`
+        def claim_annotations: (Integer start_pos, Integer end_pos) -> Array[AST::Annotation::t]
+
+        # Translates a node
+        #
+        # The type of the node is the one of the same name as the Prism node.
+        #
+        def convert: (Prism::node node) -> untyped
+
+        def convert_optional: (Prism::node? node) -> untyped
+
+        def convert_all: (Array[Prism::node] nodes) -> Array[untyped]
+
+        # Translates a node of an expression, that may have a type comment
+        def convert_expression: (Prism::node node) -> Node
+
+        def convert_optional_expression: (Prism::node? node) -> Node?
+
+        def convert_expressions: (Array[Prism::node] nodes) -> Array[Node]
+
+        def convert_expression_with_type_comment: (Prism::node node) -> Node
+
+        # Returns the type comment that a node may have, if the node ends, or has the method name, at the position
+        def type_comment_at: (Integer pos) -> type_comment?
+
+        # Yields the block without the type comment of the line
+        def without_type_comment: [T] (Integer line) { () -> T } -> T
+
+        def without_type_comments: [T] () { () -> T } -> T
+
+        def type_comment_loc: (Prism::Node node, type_comment comment) -> loc
+
+        def struct_definition?: (Prism::CallNode node) -> bool
+
+        def build_statements: (Prism::StatementsNode? node, Integer region_start, Integer region_end, ?Integer? claim_start) -> StatementsNode
+
+        def build_body: (Prism::StatementsNode | Prism::BeginNode | nil node, Integer region_start, Integer region_end, Integer node_start) -> (StatementsNode | BeginNode)
+
+        def build_implicit_begin_node: (Prism::BeginNode node, Integer region_start, Integer claim_start) -> BeginNode
+
+        def build_begin_node: (Prism::BeginNode node, Integer region_start, Integer? claim_start, loc expression) -> BeginNode
+
+        def build_rescue_node: (Prism::RescueNode node, Integer rescue_end) -> RescueNode
+
+        def build_when_node: (Prism::WhenNode node, Integer region_end) -> WhenNode
+
+        def build_in_node: (Prism::InNode node, Integer region_end) -> InNode
+
+        def build_clauses: [N < Prism::Node, T] (Prism::CaseNode | Prism::CaseMatchNode node, Array[N] conditions) { (N, Integer) -> T } -> Array[T]
+
+        def build_branch: (Prism::IfNode | Prism::UnlessNode node, Prism::Location? keyword, Prism::Node? subsequent) -> StatementsNode
+
+        def build_loop: (Prism::WhileNode | Prism::UntilNode node, Prism::Location keyword, Prism::Location? end_keyword) -> StatementsNode
+
+        def program_node_statements: (Prism::ProgramNode node) -> StatementsNode
+
+        def def_node_body: (Prism::DefNode node) -> (StatementsNode | BeginNode)
+
+        # The end of the parameters, or the name if the method has no parameter
+        def def_node_header_end: (Prism::DefNode node) -> Integer
+
+        def without_return_type_comment: [T] (Prism::DefNode node) { () -> T } -> T
+
+        def def_node_receiver: (Prism::DefNode node) -> Node?
+
+        def def_node_parameters: (Prism::DefNode node) -> ParametersNode?
+
+        def class_node_constant_path: (Prism::ClassNode node) -> (ConstantReadNode | ConstantPathNode)
+
+        def class_node_superclass: (Prism::ClassNode node) -> Node?
+
+        def class_node_body: (Prism::ClassNode node) -> (StatementsNode | BeginNode)
+
+        def module_node_constant_path: (Prism::ModuleNode node) -> (ConstantReadNode | ConstantPathNode)
+
+        def module_node_body: (Prism::ModuleNode node) -> (StatementsNode | BeginNode)
+
+        def singleton_class_node_body: (Prism::SingletonClassNode node) -> (StatementsNode | BeginNode)
+
+        def block_node_body: (Prism::BlockNode node) -> (StatementsNode | BeginNode)
+
+        def lambda_node_body: (Prism::LambdaNode node) -> (StatementsNode | BeginNode)
+
+        def if_node_statements: (Prism::IfNode node) -> StatementsNode
+
+        def unless_node_statements: (Prism::UnlessNode node) -> StatementsNode
+
+        def else_node_statements: (Prism::ElseNode node) -> StatementsNode
+
+        def ensure_node_statements: (Prism::EnsureNode node) -> StatementsNode
+
+        def while_node_statements: (Prism::WhileNode node) -> StatementsNode
+
+        def until_node_statements: (Prism::UntilNode node) -> StatementsNode
+
+        def for_node_statements: (Prism::ForNode node) -> StatementsNode
+
+        def case_node_conditions: (Prism::CaseNode node) -> Array[WhenNode]
+
+        def case_match_node_conditions: (Prism::CaseMatchNode node) -> Array[InNode]
+
+        def pre_execution_node_statements: (Prism::PreExecutionNode node) -> StatementsNode
+
+        def post_execution_node_statements: (Prism::PostExecutionNode node) -> StatementsNode
+
+        def parentheses_node_body: (Prism::ParenthesesNode node) -> Node?
+
+        def embedded_statements_node_statements: (Prism::EmbeddedStatementsNode node) -> StatementsNode?
+
+        def assoc_node_key: (Prism::AssocNode node) -> Node
+
+        def constant_path_write_node_target: (Prism::ConstantPathWriteNode node) -> ConstantPathNode
+
+        def multi_write_node_lefts: (Prism::MultiWriteNode node) -> Array[untyped]
+
+        def multi_write_node_rest: (Prism::MultiWriteNode node) -> untyped
+
+        def multi_write_node_rights: (Prism::MultiWriteNode node) -> Array[untyped]
+      end
+    end
+  end
+end

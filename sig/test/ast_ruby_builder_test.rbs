@@ -1,0 +1,129 @@
+# Generated from test/ast_ruby_builder_test.rb with RBS::Inline
+
+class ASTRubyBuilderTest < Minitest::Test
+  include TestHelper
+
+  Ruby: untyped
+
+  Annotation: untyped
+
+  @factory: Steep::AST::Types::Factory?
+
+  def factory: () -> untyped
+
+  # Returns the `ProgramNode` and the comments of the source code
+  def parse: (untyped source, ?path: untyped) -> untyped
+
+  # Returns the statements of the source code
+  def statements: (untyped source) -> untyped
+
+  # Returns the first statement of the source code
+  def statement: (untyped source) -> untyped
+
+  def each_node: (untyped node) ?{ (?) -> untyped } -> untyped
+
+  # Returns the nodes of the class in the source code
+  def nodes: (untyped source, untyped node_class) -> untyped
+
+  # Returns the `StatementsNode` of the bodies in the source code, without the one of the program
+  def bodies: (untyped source) -> untyped
+
+  def assert_region: (untyped expected, untyped statements) -> untyped
+
+  def assert_annotations: (untyped expected, untyped statements) -> untyped
+
+  def assert_type_assertion: (untyped type, untyped source, untyped node) -> untyped
+
+  def assert_type_application: (untyped type, untyped source, untyped node) -> untyped
+
+  def test_nodes: () -> untyped
+
+  def test_nodes__empty: () -> untyped
+
+  def test_locations__characters: () -> untyped
+
+  def test_comments: () -> untyped
+
+  def test_syntax_error: () -> untyped
+
+  def test_annotation_syntax_error: () -> untyped
+
+  def test_body__def: () -> untyped
+
+  def test_body__class_module: () -> untyped
+
+  def test_body__block_lambda: () -> untyped
+
+  def test_body__if: () -> untyped
+
+  def test_body__if_modifier_ternary: () -> untyped
+
+  def test_body__loop: () -> untyped
+
+  def test_body__case: () -> untyped
+
+  def test_body__begin: () -> untyped
+
+  def test_body__begin_empty: () -> untyped
+
+  def test_body__implicit_begin: () -> untyped
+
+  def test_body__others: () -> untyped
+
+  def test_annotations: () -> untyped
+
+  def test_annotations__header: () -> untyped
+
+  def test_annotations__branches: () -> untyped
+
+  def test_annotations__rescue: () -> untyped
+
+  def test_annotations__begin: () -> untyped
+
+  def test_type_assertion: () -> untyped
+
+  def test_type_assertion__assignment: () -> untyped
+
+  def test_type_assertion__jump: () -> untyped
+
+  def test_type_assertion__def: () -> untyped
+
+  def test_type_assertion__class_module: () -> untyped
+
+  def test_type_assertion__attribute: () -> untyped
+
+  def test_type_assertion__hash: () -> untyped
+
+  def test_type_assertion__splat: () -> untyped
+
+  def test_type_assertion__struct: () -> untyped
+
+  def test_type_assertion__clauses: () -> untyped
+
+  def test_type_assertion__location: () -> untyped
+
+  def test_type_application: () -> untyped
+
+  def test_type_application__block: () -> untyped
+
+  def test_type_application__skip: () -> untyped
+
+  def test_type_application__assertion: () -> untyped
+
+  def test_heredoc: () -> untyped
+
+  def test_prism_locations: () -> untyped
+
+  # Returns the node without the nodes of type comments
+  def unwrap: (untyped node) -> untyped
+
+  def empty_statements?: (untyped node) -> untyped
+
+  # Asserts that the node has the same structure as the Prism node
+  #
+  # `exact` is `true` if the locations should be equal to the ones of Prism: the source code has only ASCII
+  # characters and no type comment.
+  def assert_prism_node: (untyped prism, untyped node, exact: untyped) -> untyped
+
+  def test_ruby_files: () -> untyped
+end
