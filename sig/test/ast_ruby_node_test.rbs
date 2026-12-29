@@ -1,0 +1,47 @@
+# Generated from test/ast_ruby_node_test.rb with RBS::Inline
+
+class ASTRubyNodeTest < Minitest::Test
+  include TestHelper
+
+  Ruby: untyped
+
+  # Returns a location object of `source` in the content of the buffer
+  #
+  # The content is `a&.foo(1)` by default.
+  def loc: (untyped source, ?untyped content) -> untyped
+
+  def lvar_node: (untyped name, ?location: untyped) -> untyped
+
+  def integer_node: (untyped value, ?location: untyped) -> untyped
+
+  def arguments_node: (*untyped arguments, ?location: untyped) -> untyped
+
+  # Returns the node of `a&.foo(1)`
+  def call_node: (?receiver: untyped, ?name: untyped, ?arguments: untyped, ?flags: untyped, ?content: untyped) -> untyped
+
+  def test_fields: () -> untyped
+
+  def test_location: () -> untyped
+
+  def test_type: () -> untyped
+
+  def test_type__prism: () -> untyped
+
+  def test_flags: () -> untyped
+
+  def test_flags__default: () -> untyped
+
+  def test_each_child_node: () -> untyped
+
+  def test_equality: () -> untyped
+
+  def test_equality__hash_key: () -> untyped
+
+  def test_equality__annotations: () -> untyped
+
+  def test_deconstruct_keys: () -> untyped
+
+  def test_inspect: () -> untyped
+
+  def test_steep_nodes: () -> untyped
+end
