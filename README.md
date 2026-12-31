@@ -160,6 +160,15 @@ lib/phone.rb:46:0: MethodDefinitionMissing: module=::Phone, method=self.countrie
 
 You now find `Phone.countries` method is not implemented yet. 🙃
 
+By default, `steep check` resolves file arguments relative to the directory containing the Steepfile.
+If a hook runs from the repository root and passes paths from Git, use `--paths-from-cwd` with a nested Steepfile.
+
+```sh
+steep check --steepfile=apps/api/Steepfile --paths-from-cwd apps/api/lib/phone.rb
+```
+
+The paths in the Steepfile itself still use the Steepfile directory.
+
 ## Prototyping signature
 
 You can use `rbs prototype` command to generate a signature declaration.

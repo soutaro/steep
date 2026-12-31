@@ -152,6 +152,33 @@ end
     end
   end
 
+  def test_check_paths_from_cwd
+    in_tmpdir do
+      app = current_dir + "app"
+      app.mkdir
+      (app + "Steepfile").write(<<~RUBY)
+        target :app do
+          check "foo.rb"
+          check "bar.rb"
+        end
+      RUBY
+      (app + "foo.rb").write('1 + "bad"')
+      (app + "bar.rb").write('1 + 2')
+
+      opts = [*steep, "check", "--steepfile=app/Steepfile", "--no-daemon", "-j1"]
+      stdout, status = sh(*opts, "--paths-from-cwd", "app/foo.rb")
+      refute_predicate status, :success?, stdout
+      assert_match(/Detected 1 problem from 1 file/, stdout)
+
+      stdout, status = sh(*opts, "--paths-from-cwd", "app/bar.rb")
+      assert_predicate status, :success?, stdout
+
+      stdout, status = sh(*opts, "foo.rb")
+      refute_predicate status, :success?, stdout
+      assert_match(/Detected 1 problem from 1 file/, stdout)
+    end
+  end
+
   def test_check_failure
     in_tmpdir do
       (current_dir + "Steepfile").write(<<-EOF)

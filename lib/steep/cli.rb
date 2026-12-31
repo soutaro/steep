@@ -127,6 +127,8 @@ BANNER
 
     def process_check
       Drivers::Check.new(stdout: stdout, stderr: stderr).tap do |command|
+        paths_from_cwd = false
+
         OptionParser.new do |opts|
           opts.banner = <<BANNER
 Usage: steep check [options] [paths]
@@ -142,6 +144,9 @@ Options:
 BANNER
 
           handle_steepfile_option(opts, command)
+          opts.on("--paths-from-cwd", "Resolve file arguments relative to the working directory instead of the Steepfile") do
+            paths_from_cwd = true
+          end
           opts.on("-e", "--expression=EXPRESSION", "Type check a Ruby expression (may be specified multiple times)") do |expr|
             command.expressions << expr
           end
@@ -208,7 +213,8 @@ BANNER
 
         setup_jobs_for_ci(command.jobs_option)
 
-        command.command_line_patterns.push(*argv)
+        paths = paths_from_cwd ? argv.map {|path| File.expand_path(path) } : argv
+        command.command_line_patterns.push(*paths)
 
         unless command.expressions.empty? || argv.empty?
           abort "Cannot specify both -e and file paths"
